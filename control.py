@@ -149,7 +149,7 @@ class Controller:
 
     def _button(self, ev) -> str:
         b = ev.get("b", "left")
-        if b not in ("left", "right"):
+        if b not in ("left", "right", "middle"):
             raise ValueError(f"unknown button {b!r}")
         return b
 
@@ -171,15 +171,19 @@ class Controller:
     def _ev_down(self, ev):
         b = self._button(ev)
         x, y = self.pos()
+        n = max(1, min(3, int(ev["n"]))) if ev.get("n") else 1
         self.held_button = b
+        self._held_clicks = n
         self._last_click = (None, 0.0, 0.0, 0.0, 0)        # a drag never turns into a double click
-        self.b.button(b, True, x, y, 1, self._flags(ev.get("mods")))
+        self.b.button(b, True, x, y, n, self._flags(ev.get("mods")))
 
     def _ev_up(self, ev):
         b = self._button(ev)
         x, y = self.pos()
+        n = max(1, min(3, int(ev["n"]))) if ev.get("n") else getattr(self, "_held_clicks", 1)
         self.held_button = None
-        self.b.button(b, False, x, y, 1, self._flags(ev.get("mods")))
+        self._held_clicks = 1
+        self.b.button(b, False, x, y, n, self._flags(ev.get("mods")))
 
     def _ev_scroll(self, ev):
         self.b.scroll(float(ev.get("dx", 0)), float(ev.get("dy", 0)))

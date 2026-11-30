@@ -243,10 +243,6 @@ function setCursor(c) {
   if (Math.abs(live.cursor.x - c[0]) < 1e-4 && Math.abs(live.cursor.y - c[1]) < 1e-4) return;
   live.cursor = { x: c[0], y: c[1] };
   placeCursor();
-paintLoupeBtn();
-renderTouchBar();
-fitScreen();
-requestAnimationFrame(loupeTick);
 }
 function predict(ev) {
   if (ev.t === "move" && live.sw) {
@@ -1129,3 +1125,7 @@ bind();
 if (dev()) switchDevice(S.cur, true);
 else { setStatus("Belum ada Mac. Jalanin python3 server.py di Mac, buka link yang dia print di HP ini."); $("#sheet").hidden = false; renderSheet(); }
 placeCursor();
+paintLoupeBtn();
+renderTouchBar();
+fitScreen();
+requestAnimationFrame(loupeTick);

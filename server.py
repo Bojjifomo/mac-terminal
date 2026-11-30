@@ -35,10 +35,12 @@ WEB = HERE / "web"
 CONFIG = Path(os.environ.get("MAC_REMOTE_HOME", Path.home() / ".mac-remote")) / "config.json"
 # where files from the phone go: the Mac's Downloads (the demo keeps them next to its config)
 DOWNLOADS = lambda: Path(os.environ["MAC_REMOTE_DOWNLOADS"]) if os.environ.get("MAC_REMOTE_DOWNLOADS") else Path.home() / "Downloads"
-VERSION = "1.4"
+VERSION = "1.5"
 STATIC = {"/": "index.html", "/index.html": "index.html", "/app.js": "app.js", "/style.css": "style.css",
           "/manifest.webmanifest": "manifest.webmanifest", "/icon.svg": "icon.svg", "/icon-180.png": "icon-180.png",
-          "/icon-512.png": "icon-512.png"}
+          "/icon-512.png": "icon-512.png",
+          "/monitor": "monitor.html", "/monitor/": "monitor.html", "/monitor.html": "monitor.html",
+          "/monitor.js": "monitor.js", "/monitor.css": "monitor.css", "/monitor.webmanifest": "monitor.webmanifest"}
 CTYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
           ".webmanifest": "application/manifest+json", ".svg": "image/svg+xml", ".png": "image/png"}
 
@@ -122,12 +124,13 @@ class FrameSource:
 
 
 # ---------------------------------------------------------------- live session (WebSocket)
-PRESETS = {"low": (960, 0.45), "mid": (1280, 0.55), "high": (1920, 0.65)}
+PRESETS = {"low": (960, 0.45), "mid": (1280, 0.55), "high": (1920, 0.65),
+           "retina": (2880, 0.82), "ultra": (3200, 0.90)}
 MAX_IN_FLIGHT = 2                     # frames sent but not yet shown on the phone: more = old pictures queue up
 
 
 class Session:
-    """One phone, one socket. The Mac pushes a picture as soon as there is a new one and the phone has shown the
+    """One client, one socket. The Mac pushes a picture as soon as there is a new one and the client has shown the
     previous ones (MAX_IN_FLIGHT); a picture that did not change is not sent again. Input comes back on the socket."""
 
     def __init__(self, sock: "wslib.WebSocket", handler_cls):
@@ -139,10 +142,10 @@ class Session:
         self.running = True
         self.last_etag = ""
         self.last_cursor = None
-        self.ready = False                    # the phone said what size it wants (first "cfg"): send nothing before
+        self.ready = False                    # the client said what size it wants (first "cfg"): send nothing before
         self.zoom = {"on": False, "side": 120.0, "px": 360}   # magnifier: piece of screen around the pointer
         self.zoom_in_flight = 0
-        # adaptive quality ("auto", for a slow link away from home): how long the phone takes to show a picture
+        # adaptive quality ("auto", for a slow link away from home): how long the client takes to show a picture
         # (sent -> ack, same clock) decides how big the next ones are
         self.auto = True
         self.scale = 1.0
@@ -150,6 +153,7 @@ class Session:
         self.lag_ms = 0.0
         self.good_since = time.monotonic()
         self.lock_on_leave = False
+        self.watch_only = False               # monitor mode: block all input events server-side
         self.seq = 0                          # last input batch handled: a pointer position is current from here on
 
     # ---- frames out
@@ -166,7 +170,7 @@ class Session:
                 w, q = int(cfg["w"]), float(cfg["q"])
                 if self.auto:
                     w = max(480, int(w * self.scale))
-                    q = max(0.35, min(q, 0.35 + 0.3 * self.scale))
+                    q = max(0.35, min(q, 0.35 + max(0.3, q - 0.35) * self.scale))
                 f = self.H.frames.frame(int(cfg["d"]), w, q)
                 d = f["display"]
                 seq = self.seq                                     # read before the position: it includes these moves
@@ -303,6 +307,7 @@ class Session:
             if sent is not None:
                 self._adapt((time.monotonic() - sent) * 1000)
         elif t == "cfg":
+            release_now = False
             with self.cond:
                 quality = m.get("quality")
                 preset = PRESETS.get(quality)
@@ -312,8 +317,14 @@ class Session:
                     self.auto = quality == "auto"
                     if self.auto:
                         self.cfg["q"] = 0.6
+                if "q" in m and m["q"] is not None:
+                    self.cfg["q"] = min(max(float(m["q"]), 0.2), 0.95)
                 if "lockOnLeave" in m:
                     self.lock_on_leave = bool(m["lockOnLeave"])
+                if "watchOnly" in m:
+                    was_watch = self.watch_only
+                    self.watch_only = bool(m["watchOnly"])
+                    release_now = self.watch_only and not was_watch
                 if m.get("w"):
                     self.cfg["w"] = min(max(int(m["w"]), 160), 3200)
                 if m.get("fps"):
@@ -325,6 +336,9 @@ class Session:
                 self.ready = True
                 self.last_etag = ""                            # new size or screen: send a picture right away
                 self.cond.notify()
+            if release_now:
+                with self.H.input_lock:
+                    self.H.controller.release_all()
         elif t == "zack":
             with self.cond:
                 self.zoom_in_flight = 0
@@ -339,6 +353,10 @@ class Session:
                 self.zoom_in_flight = 0
                 self.cond.notify_all()
         elif t == "input":
+            if self.watch_only:
+                if m.get("seq") is not None:
+                    self.seq = int(m["seq"])
+                return
             with self.H.input_lock:
                 self.H.controller.handle_all(list(m.get("ev") or [])[:500])
                 self.H.last_input[0] = time.monotonic()
@@ -347,12 +365,12 @@ class Session:
         elif t == "ping":
             self.ws.send_text(json.dumps({"t": "pong", "ts": m.get("ts")}))
         elif t == "clipset":
-            # text from the phone onto the Mac's clipboard; paste=True also presses ⌘V where the Mac's cursor is
+            # text from the client onto the Mac's clipboard; paste=True also presses ⌘V where the Mac's cursor is
             setter = getattr(self.H.controller.b, "set_clipboard", None)
             if setter is None:
                 raise ValueError("clipboard not available")
             self.own_clip = setter(str(m.get("s", ""))[:262144])
-            if m.get("paste"):
+            if m.get("paste") and not self.watch_only:
                 with self.H.input_lock:
                     self.H.controller.handle({"t": "action", "a": "paste"})
 
@@ -596,9 +614,13 @@ def serve(port: int, demo: bool, host: str = "0.0.0.0"):
     threading.Thread(target=watchdog, args=(Handler.controller,), daemon=True).start()
     srv = Server((host, port), Handler)
     print(f"Mac Remote · {name} · port {port}")
-    print("Buka di HP (salah satu, yang nyambung):")
-    for a in addresses(port):
+    addrs = addresses(port)
+    print("Buka di iPhone (salah satu, yang nyambung):")
+    for a in addrs:
         print(f"  {a}/?token={cfg['token']}")
+    print("Buka di MacBook Pro (Monitor Console):")
+    for a in addrs:
+        print(f"  {a}/monitor?token={cfg['token']}")
     print("Biarin jendela ini kebuka. Ctrl+C buat berhenti.", flush=True)
     try:
         srv.serve_forever()

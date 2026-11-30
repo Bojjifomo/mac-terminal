@@ -79,7 +79,13 @@ class WebSocket:
     def _read(self, n: int) -> bytes:
         buf = b""
         while len(buf) < n:
-            chunk = self.r.read(n - len(buf))
+            try:
+                chunk = self.r.read(n - len(buf))
+            except TimeoutError:
+                raise
+            except OSError as exc:
+                self.closed = True
+                raise Closed() from exc
             if not chunk:
                 self.closed = True
                 raise Closed()

@@ -72,9 +72,12 @@ cd ~/Projects/src/mac-terminal && git pull
 
 ```
 Mac Remote · Mac mini · port 8787
-Buka di HP (salah satu, yang nyambung):
+Buka di iPhone (salah satu, yang nyambung):
   http://mac-mini:8787/?token=…
   http://100.x.y.z:8787/?token=…
+Buka di MacBook Pro (Monitor Console):
+  http://mac-mini:8787/monitor?token=…
+  http://100.x.y.z:8787/monitor?token=…
 ```
 
 Biarin jendela Terminal itu kebuka.
@@ -82,6 +85,23 @@ Biarin jendela Terminal itu kebuka.
 Lakuin hal yang sama di MacBook Pro.
 
 **Update dari versi sebelumnya:** stop yang lagi jalan (Ctrl+C di jendela Terminal-nya), `git pull`, double-click `Mac Remote.command` lagi. Dia pasang paket baru sendiri. Di iPhone tinggal tutup app-nya (swipe up) dan buka lagi.
+
+## Di MacBook Pro (Versi Monitor `/monitor`)
+
+Versi khusus layar besar untuk memantau & mengendalikan Mac mini (atau Mac lain) dari MacBook Pro, tanpa keyboard/trackpad virtual yang makan tempat:
+
+1. Buka link `/monitor?token=…` di **Safari** (atau Chrome / Arc) di MacBook Pro.
+2. **Biar kayak app native di Dock:** di Safari macOS klik **File → Add to Dock…** (Chrome: **Install Mac Monitor**). Kebuka fullscreen bersih tanpa address bar.
+3. **Mode Watch-Only vs Control:**
+   - Default aman di **Watch Only** (input dikunci di client dan server, bebas dari salah klik/ketik saat mantau terminal/dashboard/bot).
+   - Klik **Control** (atau tekan `⌃⌥L`) untuk kendali penuh: **hover mouse**, **klik kiri/kanan/tengah**, **double/triple click**, **drag**, **scroll 2 jari trackpad**, dan **keyboard langsung**.
+4. **Retina-sharp & Monitoring:**
+   - Preset kualitas **Auto Retina** (s/d 2400px), **Retina** (2880px), dan **Ultra** (3200px), plus opsi **5 / 10 fps** untuk mode pantau hemat daya.
+   - **Tetap nyambung di background / Space lain** (default ON) + **bunyi notifikasi saat koneksi terputus** + klik pill `fps · ms` untuk **HUD telemetry koneksi**.
+   - **Cubit trackpad** untuk zoom lokal (inspeksi tulisan kecil) dan geser/pan, tekan `⌃⌥0` atau klik **Fit** untuk reset.
+   - **Drag & drop file** langsung dari Finder MacBook Pro ke jendela monitor → masuk folder `Downloads` Mac target.
+   - **Tombol `⌘` Shortcuts** untuk kirim shortcut yang biasanya ditahan browser (`⌘Space`, `⌘Tab`, `⌘W`, `⌘T`, `⌃↑`, `⌃C`, `⌘K`, `⌃⌘Q`).
+   - **📷 Snapshot** langsung simpan frame layar aktif sebagai PNG, **📋 Clipboard 2 arah** dengan riwayat copy, dan **⤢ Fullscreen / Zen Mode** (`⌃⌥F`, bar atas otomatis sembunyi & muncul saat hover tepi atas).
 
 ## Di iPhone
 

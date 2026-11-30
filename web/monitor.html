@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Mac Monitor — Console desktop Retina untuk memantau dan mengendalikan Mac jarak jauh dari MacBook Pro.">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="Mac Monitor">
+<meta name="theme-color" content="#111318">
+<title>Mac Monitor</title>
+<link rel="manifest" href="/monitor.webmanifest">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/monitor.css">
+</head>
+<body class="mode-watch">
+<div id="app">
+  <!-- Hover trigger for auto-hide top bar in Fullscreen / Zen mode -->
+  <div id="revealZone" aria-hidden="true"></div>
+
+  <header id="topbar">
+    <div class="bar-left">
+      <button id="devBtn" class="pill-btn dev-btn" title="Pilih atau tambah Mac">
+        <span id="connDot" class="dot dot-idle"></span>
+        <h1 id="devName">Mac Monitor</h1>
+        <svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>
+      </button>
+
+      <button id="dispBtn" class="pill-btn" hidden title="Ganti monitor / display pada Mac target">
+        <svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><rect x="1.75" y="2.5" width="12.5" height="8.5" rx="1.5"/><path d="M5.5 13.5h5M8 11v2.5" stroke-linecap="round"/></svg>
+        <span id="dispLabel">Display 1</span>
+      </button>
+
+      <div id="frontApp" class="app-pill" hidden title="Aplikasi aktif di Mac target">
+        <span class="app-dot"></span>
+        <span id="frontAppName"></span>
+      </div>
+    </div>
+
+    <div class="bar-center">
+      <div class="mode-switch" role="group" aria-label="Mode interaksi">
+        <button id="watchBtn" class="mode-opt active" title="Mode pantau saja — klik & keyboard dikunci (⌃⌥L)">
+          <svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 8s2.4-4.25 6.5-4.25S14.5 8 14.5 8s-2.4 4.25-6.5 4.25S1.5 8 1.5 8Z"/><circle cx="8" cy="8" r="1.9"/></svg>
+          <span>Watch Only</span>
+        </button>
+        <button id="controlBtn" class="mode-opt" title="Mode kendali penuh — mouse, trackpad & keyboard aktif (⌃⌥L)">
+          <svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 2.5v10.2l2.9-2.5 1.9 3.6 1.7-.9-1.9-3.5h3.6L3.5 2.5Z"/></svg>
+          <span>Control</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="bar-right">
+      <button id="statsBtn" class="pill-btn mono-pill" title="Detail koneksi & HUD telemetry">
+        <span id="fpsText">Menyambung…</span>
+      </button>
+
+      <div class="zoom-group" role="group" aria-label="Zoom tampilan lokal">
+        <button id="zoomOutBtn" class="icon-btn-sm" title="Perkecil tampilan lokal">−</button>
+        <button id="zoomResetBtn" class="zoom-val" title="Reset ke Fit layar (⌃⌥0)">Fit</button>
+        <button id="zoomInBtn" class="icon-btn-sm" title="Perbesar tampilan lokal">+</button>
+      </div>
+
+      <div class="bar-sep"></div>
+
+      <button id="shortcutsBtn" class="icon-btn" title="Kirim shortcut macOS & Terminal">
+        <svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 6.5V4.75a1.75 1.75 0 1 0-1.75 1.75H6.5Zm0 0h5m0 0V4.75a1.75 1.75 0 1 1 1.75 1.75H11.5Zm0 0v5m0 0v1.75a1.75 1.75 0 1 0 1.75-1.75H11.5Zm0 0h-5m0 0v1.75a1.75 1.75 0 1 1-1.75-1.75H6.5Zm0 0v-5"/></svg>
+      </button>
+
+      <button id="clipBtn" class="icon-btn" title="Clipboard 2 arah (MacBook ⇄ Mac target)">
+        <svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3.5" width="10" height="12" rx="1.8"/><path d="M6.8 3.5V2.8a1.2 1.2 0 0 1 1.2-1.2h2a1.2 1.2 0 0 1 1.2 1.2v.7"/></svg>
+        <span id="clipBadge" class="badge-dot" hidden></span>
+      </button>
+
+      <button id="uploadBtn" class="icon-btn" title="Kirim file ke folder Downloads Mac target (atau Drag & Drop)">
+        <svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 12V3.5m0 0L5.8 6.7M9 3.5l3.2 3.2"/><path d="M3.5 11.5v2a1.5 1.5 0 0 0 1.5 1.5h8a1.5 1.5 0 0 0 1.5-1.5v-2"/></svg>
+      </button>
+
+      <button id="snapBtn" class="icon-btn" title="Simpan snapshot layar sebagai PNG">
+        <svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 6h2l1.1-1.6h5.4L12.8 6h2a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5H3.2a1.5 1.5 0 0 1-1.5-1.5v-6A1.5 1.5 0 0 1 3.2 6Z"/><circle cx="9" cy="10.2" r="2.4"/></svg>
+      </button>
+
+      <button id="fullBtn" class="icon-btn" title="Fullscreen / Zen Mode (⌃⌥F)">
+        <svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7V3.5H7M11 3.5h3.5V7M14.5 11v3.5H11M7 14.5H3.5V11"/></svg>
+      </button>
+
+      <button id="settingsBtn" class="icon-btn" title="Pengaturan & Daftar Mac">
+        <svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="9" r="2.4"/><path d="M14.7 10.9a1.2 1.2 0 0 0 .24 1.32l.04.04a1.45 1.45 0 1 1-2.05 2.05l-.04-.04a1.2 1.2 0 0 0-1.32-.24 1.2 1.2 0 0 0-.73 1.1v.12a1.45 1.45 0 0 1-2.9 0v-.06a1.2 1.2 0 0 0-.79-1.1 1.2 1.2 0 0 0-1.32.24l-.04.04a1.45 1.45 0 1 1-2.05-2.05l.04-.04a1.2 1.2 0 0 0 .24-1.32 1.2 1.2 0 0 0-1.1-.73h-.12a1.45 1.45 0 0 1 0-2.9h.06a1.2 1.2 0 0 0 1.1-.79 1.2 1.2 0 0 0-.24-1.32l-.04-.04a1.45 1.45 0 1 1 2.05-2.05l.04.04a1.2 1.2 0 0 0 1.32.24h.06a1.2 1.2 0 0 0 .73-1.1v-.12a1.45 1.45 0 0 1 2.9 0v.06a1.2 1.2 0 0 0 .73 1.1 1.2 1.2 0 0 0 1.32-.24l.04-.04a1.45 1.45 0 1 1 2.05 2.05l-.04.04a1.2 1.2 0 0 0-.24 1.32v.06a1.2 1.2 0 0 0 1.1.73h.12a1.45 1.45 0 0 1 0 2.9h-.06a1.2 1.2 0 0 0-1.1.73Z"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main id="stage" tabindex="0" aria-label="Layar Mac target">
+    <div id="screenWrap">
+      <div id="viewport">
+        <canvas id="frame"></canvas>
+        <div id="remoteCursor" aria-hidden="true"></div>
+      </div>
+    </div>
+
+    <!-- Subtle Watch-Only status indicator (clickable to unlock control) -->
+    <button id="watchIndicator" class="watch-pill" title="Klik atau tekan ⌃⌥L untuk masuk mode Control">
+      <svg class="ico-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="7.5" width="9" height="6" rx="1.5"/><path d="M5.5 7.5V5.5a2.5 2.5 0 0 1 5 0v2"/></svg>
+      <span>Watch Only · Input Dikunci</span>
+    </button>
+
+    <!-- Optional Connection Telemetry HUD -->
+    <aside id="statsHud" class="hud" hidden>
+      <div class="hud-head">
+        <span>Koneksi &amp; Stream</span>
+        <button id="hudClose" class="x-btn" aria-label="Tutup HUD">✕</button>
+      </div>
+      <dl class="hud-grid">
+        <dt>Status</dt><dd id="hudState">–</dd>
+        <dt>Resolusi</dt><dd id="hudRes">–</dd>
+        <dt>FPS / Frame</dt><dd id="hudFps">–</dd>
+        <dt>Ping (RTT)</dt><dd id="hudRtt">–</dd>
+        <dt>Render Lag</dt><dd id="hudLag">–</dd>
+        <dt>Kualitas</dt><dd id="hudQuality">–</dd>
+        <dt>Front App</dt><dd id="hudApp">–</dd>
+        <dt>Uptime</dt><dd id="hudUptime">–</dd>
+      </dl>
+    </aside>
+
+    <!-- Connection / Empty State Overlay -->
+    <div id="overlay" class="overlay">
+      <div class="overlay-card">
+        <div id="overlaySpinner" class="spinner"></div>
+        <div id="overlayTitle" class="overlay-title">Menyambung…</div>
+        <div id="overlaySub" class="overlay-sub">Menunggu frame dari Mac target</div>
+        <div class="overlay-actions">
+          <button id="retryBtn" class="btn-primary" hidden>Sambung Ulang</button>
+          <button id="openAddBtn" class="btn-secondary" hidden>Tambah Mac</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Drag & Drop Upload Overlay -->
+    <div id="dropOverlay" class="drop-overlay" hidden>
+      <div class="drop-box">
+        <svg class="drop-ico" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21V7m0 0-5.5 5.5M16 7l5.5 5.5"/><path d="M6 20v4a2.5 2.5 0 0 0 2.5 2.5h15A2.5 2.5 0 0 0 26 24v-4"/></svg>
+        <div id="dropTitle" class="drop-title">Lepas file untuk dikirim ke Downloads Mac</div>
+        <div class="drop-sub">File dengan nama sama otomatis diberi akhiran (2), tidak pernah menimpa</div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<!-- Quick Shortcuts Popover -->
+<div id="shortcutsPop" class="popover" hidden>
+  <div class="pop-head">
+    <span>Shortcut ke Mac Target</span>
+    <span class="pop-hint">Bypass shortcut browser</span>
+  </div>
+  <div class="pop-section">
+    <div class="pop-label">macOS &amp; Window</div>
+    <div class="sc-grid">
+      <button data-act="spotlight"><kbd>⌘Space</kbd><span>Spotlight</span></button>
+      <button data-act="appNext"><kbd>⌘Tab</kbd><span>Ganti App</span></button>
+      <button data-act="mission"><kbd>⌃↑</kbd><span>Mission Control</span></button>
+      <button data-act="desktopLeft"><kbd>⌃←</kbd><span>Space Kiri</span></button>
+      <button data-act="desktopRight"><kbd>⌃→</kbd><span>Space Kanan</span></button>
+      <button data-act="closeTab"><kbd>⌘W</kbd><span>Tutup Tab/Win</span></button>
+      <button data-act="newTab"><kbd>⌘T</kbd><span>Tab Baru</span></button>
+      <button data-act="reload"><kbd>⌘R</kbd><span>Reload</span></button>
+      <button data-act="quitApp"><kbd>⌘Q</kbd><span>Quit App</span></button>
+      <button data-act="lock"><kbd>⌃⌘Q</kbd><span>Kunci Mac</span></button>
+    </div>
+  </div>
+  <div class="pop-section">
+    <div class="pop-label">Terminal &amp; Media</div>
+    <div class="sc-grid">
+      <button data-key="c" data-mods="control"><kbd>⌃C</kbd><span>Stop (SIGINT)</span></button>
+      <button data-key="d" data-mods="control"><kbd>⌃D</kbd><span>EOF / Exit</span></button>
+      <button data-key="k" data-mods="command"><kbd>⌘K</kbd><span>Clear Terminal</span></button>
+      <button data-key="r" data-mods="control"><kbd>⌃R</kbd><span>Cari Riwayat</span></button>
+      <button data-act="playpause"><kbd>⏯</kbd><span>Play / Pause</span></button>
+      <button data-act="voldown"><kbd>🔉</kbd><span>Vol −</span></button>
+      <button data-act="volup"><kbd>🔊</kbd><span>Vol +</span></button>
+      <button data-act="mute"><kbd>🔇</kbd><span>Mute</span></button>
+    </div>
+  </div>
+  <div class="pop-foot">
+    <span>Lokal MacBook: <kbd>⌃⌥L</kbd> Watch/Control · <kbd>⌃⌥F</kbd> Fullscreen · <kbd>⌃⌥0</kbd> Fit</span>
+  </div>
+</div>
+
+<!-- Device Quick Switcher Popover -->
+<div id="devPop" class="popover dev-pop" hidden>
+  <div class="pop-head">
+    <span>Daftar Mac</span>
+    <button id="manageDevsBtn" class="link-btn">Kelola…</button>
+  </div>
+  <div id="devPopList" class="dev-pop-list"></div>
+</div>
+
+<!-- Clipboard Slide-over Drawer -->
+<aside id="clipDrawer" class="drawer" hidden>
+  <div class="drawer-backdrop" data-close="clipDrawer"></div>
+  <div class="drawer-panel">
+    <div class="drawer-head">
+      <h2>Clipboard 2 Arah</h2>
+      <button class="x-btn" data-close="clipDrawer" aria-label="Tutup">✕</button>
+    </div>
+    <div class="drawer-body">
+      <div class="field-group">
+        <label class="field-label" for="clipInput">Kirim dari MacBook Pro → Mac Target</label>
+        <textarea id="clipInput" rows="5" placeholder="Tempel (⌘V) atau ketik teks di sini…"></textarea>
+        <div class="btn-row">
+          <button id="clipSendBtn" class="btn-secondary">Kirim ke Clipboard</button>
+          <button id="clipPasteBtn" class="btn-primary">Kirim + Tempel (⌘V)</button>
+        </div>
+      </div>
+      <div class="field-group">
+        <div class="field-head">
+          <span class="field-label">Diterima dari Mac Target</span>
+          <button id="clipCopyLatestBtn" class="link-btn" hidden>Salin terbaru</button>
+        </div>
+        <div id="clipHistory" class="clip-history">
+          <p class="empty-note">Belum ada teks yang di-copy dari Mac target di sesi ini.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</aside>
+
+<!-- Settings & Devices Slide-over Drawer -->
+<aside id="settingsDrawer" class="drawer" hidden>
+  <div class="drawer-backdrop" data-close="settingsDrawer"></div>
+  <div class="drawer-panel">
+    <div class="drawer-head">
+      <h2>Pengaturan Mac Monitor</h2>
+      <button class="x-btn" data-close="settingsDrawer" aria-label="Tutup">✕</button>
+    </div>
+    <div class="drawer-body">
+      <section class="set-sec">
+        <h3>Perangkat Mac</h3>
+        <div id="devList" class="dev-list"></div>
+        <form id="addForm" class="add-form">
+          <input id="addLink" type="url" placeholder="http://mac-mini:8787/monitor?token=…" autocomplete="off" spellcheck="false">
+          <button type="submit" class="btn-primary">Tambah</button>
+        </form>
+      </section>
+
+      <section class="set-sec">
+        <h3>Kualitas &amp; Performa</h3>
+        <label class="set-row">
+          <span>Kualitas layar</span>
+          <select id="setQuality">
+            <option value="auto">Auto Retina (adaptif s/d 2400px)</option>
+            <option value="low">Hemat (1280px · cepat)</option>
+            <option value="high">Tajam (1920px)</option>
+            <option value="retina">Retina (2880px · teks tajam)</option>
+            <option value="ultra">Ultra (3200px · LAN)</option>
+          </select>
+        </label>
+        <label class="set-row">
+          <span>Maks FPS</span>
+          <select id="setFps">
+            <option value="5">5 fps (hemat daya pantau)</option>
+            <option value="10">10 fps (monitor ringan)</option>
+            <option value="15">15 fps</option>
+            <option value="24">24 fps</option>
+            <option value="30">30 fps (default)</option>
+            <option value="60">60 fps (mulus)</option>
+          </select>
+        </label>
+      </section>
+
+      <section class="set-sec">
+        <h3>Monitoring</h3>
+        <label class="set-row">
+          <span>Tetap nyambung di background / Space lain</span>
+          <input type="checkbox" id="setKeepAlive">
+        </label>
+        <label class="set-row">
+          <span>Bunyi notifikasi saat koneksi putus</span>
+          <input type="checkbox" id="setAlertDisc">
+        </label>
+        <label class="set-row">
+          <span>Tampilkan HUD telemetry koneksi</span>
+          <input type="checkbox" id="setHud">
+        </label>
+        <label class="set-row">
+          <span>Kunci Mac target saat sesi terakhir putus</span>
+          <input type="checkbox" id="setLockLeave">
+        </label>
+      </section>
+
+      <section class="set-sec">
+        <h3>Mouse &amp; Trackpad (Mode Control)</h3>
+        <label class="set-row">
+          <span>Kursor saat mengendalikan</span>
+          <select id="setCursorMode">
+            <option value="remote">Kursor Mac remote (tanpa dobel)</option>
+            <option value="local">Kursor MacBook lokal</option>
+            <option value="both">Keduanya</option>
+          </select>
+        </label>
+        <label class="set-row">
+          <span>Kecepatan scroll 2 jari</span>
+          <input type="range" id="setScrollSpeed" min="0.4" max="3" step="0.1">
+        </label>
+        <label class="set-row">
+          <span>Balik arah scroll (Non-Natural)</span>
+          <input type="checkbox" id="setInvertScroll">
+        </label>
+        <label class="set-row">
+          <span>Cubit trackpad (Pinch)</span>
+          <select id="setPinchMode">
+            <option value="local">Zoom tampilan lokal (inspeksi)</option>
+            <option value="remote">Zoom di Mac target (⌘+ / ⌘−)</option>
+          </select>
+        </label>
+      </section>
+
+      <section class="set-sec set-footer">
+        <p class="muted-note">Tips MacBook Pro: di Safari pilih <strong>File → Add to Dock…</strong> supaya Mac Monitor kebuka seperti app native tanpa address bar.</p>
+        <a href="/" class="link-btn">Buka versi iPhone (/) →</a>
+      </section>
+    </div>
+  </div>
+</aside>
+
+<!-- Incoming Mac Clipboard Floating Pill -->
+<div id="clipToast" class="clip-toast" hidden>
+  <span class="clip-toast-label">📋 Mac:</span>
+  <span id="clipToastText" class="clip-toast-text"></span>
+  <button id="clipToastCopy" class="btn-primary-sm">Salin</button>
+  <button id="clipToastClose" class="x-btn" aria-label="Tutup">✕</button>
+</div>
+
+<!-- General Toast -->
+<div id="toast" class="toast" hidden></div>
+
+<input type="file" id="fileInput" multiple hidden>
+<script src="/monitor.js"></script>
+</body>
+</html>

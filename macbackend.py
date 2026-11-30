@@ -37,8 +37,9 @@ def displays() -> list[dict]:
 _MOUSE = {
     ("left", True): Q.kCGEventLeftMouseDown, ("left", False): Q.kCGEventLeftMouseUp,
     ("right", True): Q.kCGEventRightMouseDown, ("right", False): Q.kCGEventRightMouseUp,
+    ("middle", True): Q.kCGEventOtherMouseDown, ("middle", False): Q.kCGEventOtherMouseUp,
 }
-_BTN = {"left": Q.kCGMouseButtonLeft, "right": Q.kCGMouseButtonRight}
+_BTN = {"left": Q.kCGMouseButtonLeft, "right": Q.kCGMouseButtonRight, "middle": Q.kCGMouseButtonCenter}
 
 
 def _post(ev) -> None:
@@ -58,6 +59,8 @@ class MacInput:
             kind, btn = Q.kCGEventLeftMouseDragged, Q.kCGMouseButtonLeft
         elif held == "right":
             kind, btn = Q.kCGEventRightMouseDragged, Q.kCGMouseButtonRight
+        elif held == "middle":
+            kind, btn = Q.kCGEventOtherMouseDragged, Q.kCGMouseButtonCenter
         else:
             kind, btn = Q.kCGEventMouseMoved, Q.kCGMouseButtonLeft
         _post(Q.CGEventCreateMouseEvent(None, kind, (x, y), btn))
@@ -320,7 +323,8 @@ class SCKStreamCapture:
             if self.latest is None:
                 raise RuntimeError("the screen stream sent no frame")
             ver, img = self.version, self.latest
-            if self.encoded[0] == ver:
+            qkey = (ver, round(float(quality), 2))
+            if self.encoded[0] == qkey:
                 return self.encoded[1]                  # nothing new: same bytes, the server skips it
         data = self.ci.JPEGRepresentationOfImage_colorSpace_options_(
             img, self.cs, {Q.kCGImageDestinationLossyCompressionQuality: float(quality)})
@@ -328,7 +332,7 @@ class SCKStreamCapture:
             raise RuntimeError("JPEG encode failed")
         out = (bytes(data), self.size[0], self.size[1])
         with self.lock:
-            self.encoded = (ver, out)
+            self.encoded = (qkey, out)
         return out
 
 

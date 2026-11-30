@@ -90,6 +90,17 @@ class ControllerTest(unittest.TestCase):
         self.assertEqual(moves[-1][3], "left")
         self.assertIsNone(self.c.held_button)
 
+    def test_desktop_down_up_click_count_and_middle_button(self):
+        self.c.handle({"t": "down", "b": "left", "n": 2})
+        self.c.handle({"t": "up", "b": "left"})
+        self.c.handle({"t": "down", "b": "middle", "n": 1})
+        self.c.handle({"t": "up", "b": "middle"})
+        btns = self.buttons()
+        self.assertEqual(btns[0], ("button", "left", True, 2, 0))
+        self.assertEqual(btns[1], ("button", "left", False, 2, 0))
+        self.assertEqual(btns[2], ("button", "middle", True, 1, 0))
+        self.assertEqual(btns[3], ("button", "middle", False, 1, 0))
+
     def test_key_with_modifiers(self):
         self.c.handle({"t": "key", "k": "c", "mods": ["command"]})
         keys_ = [r for r in self.inp.log if r[0] == "key"]
@@ -154,6 +165,18 @@ class ServerTest(unittest.TestCase):
         st, h, body = self.get("/", token=False)
         self.assertEqual(st, 200)
         self.assertIn(b"Mac Remote", body)
+
+    def test_monitor_console_is_served(self):
+        for path, needle in (
+            ("/monitor", b"Mac Monitor"),
+            ("/monitor/", b"Mac Monitor"),
+            ("/monitor.js", b"watchOnly"),
+            ("/monitor.css", b"--bg-stage"),
+            ("/monitor.webmanifest", b"./monitor"),
+        ):
+            st, _, body = self.get(path, token=False)
+            self.assertEqual(st, 200, path)
+            self.assertIn(needle, body, path)
 
     def test_info(self):
         st, h, body = self.get("/api/info")
@@ -374,6 +397,54 @@ class WebSocketTest(unittest.TestCase):
                 break
         self.assertEqual(head["c"][2], 7)
         self.assertAlmostEqual(head["c"][0], 0.25, places=3)
+
+
+    def test_watch_only_blocks_input_and_releases_held_state(self):
+        # Deterministic check that entering watchOnly releases held inputs immediately
+        sess = server.Session(None, server.Handler)
+        sess.on_message(json.dumps({"t": "input", "seq": 1, "ev": [{"t": "mod", "k": "command", "down": True}]}))
+        self.assertIn("command", server.Handler.controller.held_mods)
+        sess.on_message(json.dumps({"t": "cfg", "watchOnly": True}))
+        self.assertEqual(server.Handler.controller.held_mods, set())
+
+        # End-to-end WebSocket check: watchOnly blocks input, disabling resumes input
+        s, f, *_ = self.connect()
+        self.rx(f)
+        self.tx(s, {"t": "cfg", "w": 320, "q": 0.5, "fps": 30, "watchOnly": True})
+        self.frame(f)
+        self.tx(s, {"t": "ack"})
+        before_text = self.inp.text_buf
+        self.tx(s, {"t": "input", "seq": 2, "ev": [{"t": "text", "s": "tidak boleh masuk"}]})
+        import time as _t
+        _t.sleep(0.2)
+        self.assertEqual(self.inp.text_buf, before_text)
+        self.tx(s, {"t": "cfg", "w": 320, "q": 0.5, "fps": 30, "watchOnly": False})
+        self.tx(s, {"t": "input", "seq": 3, "ev": [{"t": "text", "s": "control aktif"}]})
+        _t.sleep(0.2)
+        self.assertTrue(self.inp.text_buf.endswith("control aktif"))
+
+    def test_retina_preset_and_custom_quality(self):
+        sess = server.Session(None, server.Handler)
+        sess.on_message(json.dumps({"t": "cfg", "quality": "retina", "fps": 30}))
+        self.assertEqual(sess.cfg["w"], 2880)
+        self.assertAlmostEqual(sess.cfg["q"], 0.82)
+        self.assertFalse(sess.auto)
+        sess.on_message(json.dumps({"t": "cfg", "quality": "auto", "w": 2400, "q": 0.78}))
+        self.assertTrue(sess.auto)
+        self.assertEqual(sess.cfg["w"], 2400)
+        self.assertAlmostEqual(sess.cfg["q"], 0.78)
+
+    def test_ws_read_converts_oserror_to_closed(self):
+        import ws as W
+
+        class BrokenReader:
+            def read(self, n):
+                raise ConnectionResetError(104, "Connection reset by peer")
+
+        sock = W.WebSocket(BrokenReader(), None)
+        with self.assertRaises(W.Closed):
+            sock.recv()
+        self.assertTrue(sock.closed)
 
 
 class AdaptiveTest(unittest.TestCase):
