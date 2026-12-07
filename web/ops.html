@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Mac Mini · 1-Tap Ops Deck</title>
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/ops.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="title">⚡ Mac Mini Ops Deck</div>
+      <div class="subtitle" id="hostMeta">Memuat status Mac mini…</div>
+    </div>
+    <nav class="nav-links">
+      <a id="linkRemote" href="/">Remote</a>
+      <a id="linkMonitor" href="/monitor">Monitor</a>
+    </nav>
+  </header>
+
+  <section class="global-actions">
+    <button class="btn btn-primary" id="btnUpdateAll">⬇ Update All</button>
+    <button class="btn btn-teal" id="btnBackup">💾 Backup DBs</button>
+    <button class="btn" id="btnRefresh">↻ Refresh</button>
+  </section>
+
+  <section class="summary-bar" id="summaryBar">
+    <div class="stat"><span class="k">Online</span><strong id="statOnline">–</strong></div>
+    <div class="stat"><span class="k">Terpasang</span><strong id="statInstalled">–</strong></div>
+    <div class="stat"><span class="k">Disk Free</span><strong id="statDisk">–</strong></div>
+    <div class="stat"><span class="k">Load</span><strong id="statLoad">–</strong></div>
+  </section>
+
+  <main class="grid" id="svcGrid">
+    <div class="empty">Menghubungkan ke server Mac mini…</div>
+  </main>
+
+  <div class="modal" id="logModal" aria-hidden="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <strong id="logTitle">Logs</strong>
+        <div class="modal-head-actions">
+          <button class="btn btn-sm btn-primary" id="btnCopyAiModal">📋 Copy for AI</button>
+          <button class="btn btn-sm" id="btnCloseModal">✕</button>
+        </div>
+      </div>
+      <pre class="log-pre" id="logContent"></pre>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <script src="/ops.js"></script>
+</body>
+</html>
