@@ -29,18 +29,21 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from control import Controller  # noqa: E402
+import ops_deck  # noqa: E402
 import ws as wslib  # noqa: E402
 
 WEB = HERE / "web"
 CONFIG = Path(os.environ.get("MAC_REMOTE_HOME", Path.home() / ".mac-remote")) / "config.json"
 # where files from the phone go: the Mac's Downloads (the demo keeps them next to its config)
 DOWNLOADS = lambda: Path(os.environ["MAC_REMOTE_DOWNLOADS"]) if os.environ.get("MAC_REMOTE_DOWNLOADS") else Path.home() / "Downloads"
-VERSION = "1.5"
+VERSION = "1.6"
 STATIC = {"/": "index.html", "/index.html": "index.html", "/app.js": "app.js", "/style.css": "style.css",
           "/manifest.webmanifest": "manifest.webmanifest", "/icon.svg": "icon.svg", "/icon-180.png": "icon-180.png",
           "/icon-512.png": "icon-512.png",
           "/monitor": "monitor.html", "/monitor/": "monitor.html", "/monitor.html": "monitor.html",
-          "/monitor.js": "monitor.js", "/monitor.css": "monitor.css", "/monitor.webmanifest": "monitor.webmanifest"}
+          "/monitor.js": "monitor.js", "/monitor.css": "monitor.css", "/monitor.webmanifest": "monitor.webmanifest",
+          "/ops": "ops.html", "/ops/": "ops.html", "/ops.html": "ops.html",
+          "/ops.js": "ops.js", "/ops.css": "ops.css"}
 CTYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
           ".webmanifest": "application/manifest+json", ".svg": "image/svg+xml", ".png": "image/png"}
 
@@ -462,6 +465,12 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/info":
                 return self._json({"ok": True, "name": self.name, "version": VERSION, "displays": self.controller.b.displays(),
                                    "cursorInImage": self.cursor_in_image})
+            if u.path == "/api/ops/status":
+                return self._json(ops_deck.get_status())
+            if u.path == "/api/ops/logs":
+                svc_id = str(q.get("service", "")).strip()
+                lines = int(q.get("lines", 50))
+                return self._json(ops_deck.tail_logs(svc_id, lines=lines))
             if u.path == "/api/frame":
                 width = min(max(int(q.get("w", 1280)), 160), 3200)
                 quality = min(max(float(q.get("q", 0.6)), 0.2), 0.95)
@@ -558,6 +567,23 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": False, "error": "token salah"}, 401)
         if u.path == "/api/upload":
             return self._upload(q)
+        if u.path.startswith("/api/ops/"):
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(min(n, 64_000)) or b"{}") if n > 0 else {}
+                if not isinstance(body, dict):
+                    body = {}
+                if u.path == "/api/ops/pull":
+                    return self._json(ops_deck.pull_service(str(body.get("service", "")).strip()))
+                if u.path == "/api/ops/restart":
+                    return self._json(ops_deck.restart_service(str(body.get("service", "")).strip()))
+                if u.path == "/api/ops/update-all":
+                    return self._json(ops_deck.update_all(restart=bool(body.get("restart", True))))
+                if u.path == "/api/ops/backup":
+                    return self._json(ops_deck.backup_databases())
+                return self._json({"ok": False, "error": "not found"}, 404)
+            except (ValueError, KeyError, TypeError) as exc:
+                return self._json({"ok": False, "error": str(exc)[:200]}, 400)
         if u.path != "/api/input":
             return self._json({"ok": False, "error": "not found"}, 404)
         try:
@@ -621,6 +647,9 @@ def serve(port: int, demo: bool, host: str = "0.0.0.0"):
     print("Buka di MacBook Pro (Monitor Console):")
     for a in addrs:
         print(f"  {a}/monitor?token={cfg['token']}")
+    print("Buka 1-Tap Ops Deck (iPhone/Mac):")
+    for a in addrs:
+        print(f"  {a}/ops?token={cfg['token']}")
     print("Biarin jendela ini kebuka. Ctrl+C buat berhenti.", flush=True)
     try:
         srv.serve_forever()
