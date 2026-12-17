@@ -6,6 +6,10 @@
 - **Right-Sized Delegation**:
   - Handle trivial 1-file questions/edits directly with zero delegation overhead.
   - For non-trivial tasks (multi-file refactors, architecture, code/security review, deep research, DevOps triage, or financial/LP audits), route via `office_route_task` (if local MCP is available) or follow `/office-delegate` using lightweight subagents (`research`/`flash` for lookups, `pro` for architecture/review/finance).
+- **Auto-Activate Global Craft Skills**:
+  - UI / Web App changes → `office-ui-architect` → `office-ui-craft` → `office-anti-slop` (strict auto-revise).
+  - Charts / Financial Viz → `office-chart-craft` (`lightweight-charts` / inline SVG, zero external data egress).
+  - Trading / LP / Quant → `office-trading-quant` (Bull/Base/Bear EV + counter-thesis + LOTO validation).
 - **Handoff Contract**: Keep specialist summaries under 250 words and end with `RESULT: <done|blocked|needs-you|failed> - <one-sentence outcome>`.
 
 ## 2. Safety & Secrets Hygiene
