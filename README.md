@@ -14,6 +14,7 @@ Kendaliin Mac mini dan MacBook Pro dari iPhone. Layar Mac di atas, keyboard MacB
 - **📎 Kirim foto / file** ke folder Downloads Mac (nama yang udah ada jadi "(2)", nggak pernah ditimpa).
 - **Trackpad**: scroll 2 jari pakai **momentum** (lepas jari, halamannya jalan terus pelan-pelan berhenti), **cubit = zoom** (⌘+ / ⌘−, buat browser, Preview, Maps), **4 jari** kiri/kanan = ganti app, atas = tampilin desktop.
 - **Cubit di layar** = zoom gambar layar di HP (geser pakai 2 jari, pointer selalu diikutin). Tombol `2.0× ⟲` di bawah layar buat balik.
+- **🖥 Atur Resolusi Mac (4K → 1080p / 900p / 720p)**: kalau Mac jalan di 4K (terlihat terlalu kecil / jauh di iPhone atau iPhone Duo), HP otomatis menurunkan resolusi logis Mac ke **1080p HiDPI** (2× lebih besar dan tetap tajam) saat terhubung, dan **otomatis mengembalikan ke 4K asli** saat app ditutup/putus. Bisa juga ganti manual kapan saja lewat tombol **`1080p ▾`** di bar bawah layar (pilih `Asli`, `1080p`, `900p`, `720p`, atau daftar resolusi layar).
 - **Bunyi klik** pas ngetik (bisa dimatiin di ⚙).
 
 ## Akses dari luar rumah

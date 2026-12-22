@@ -8,10 +8,15 @@ from __future__ import annotations
 
 import subprocess
 import threading
+import time
 
 import Quartz as Q
 
+import display as displib
+
 MAX_DISPLAYS = 16
+_res_lock = threading.Lock()
+_orig_modes: dict[int, tuple[object, dict]] = {}        # display_id -> (CGDisplayModeRef, {w, h, hidpi})
 
 
 def _display_ids() -> list[int]:
@@ -31,6 +36,110 @@ def displays() -> list[dict]:
         out.append({"id": int(i), "x": float(r.origin.x), "y": float(r.origin.y),
                     "w": float(r.size.width), "h": float(r.size.height)})
     return out
+
+
+# ---------------------------------------------------------------- display resolution
+def _mode_info(m) -> dict:
+    w = int(Q.CGDisplayModeGetWidth(m))
+    h = int(Q.CGDisplayModeGetHeight(m))
+    pw = int(Q.CGDisplayModeGetPixelWidth(m))
+    ph = int(Q.CGDisplayModeGetPixelHeight(m))
+    hz = float(Q.CGDisplayModeGetRefreshRate(m) or 0.0)
+    usable = bool(Q.CGDisplayModeIsUsableForDesktopGUI(m)) if hasattr(Q, "CGDisplayModeIsUsableForDesktopGUI") else True
+    return {"w": w, "h": h, "pw": pw, "ph": ph, "hz": hz, "hidpi": pw > w or ph > h, "usable": usable, "ref": m}
+
+
+def _deduped_modes(display_id: int) -> tuple[list[dict], dict | None]:
+    cur_ref = Q.CGDisplayCopyDisplayMode(int(display_id))
+    cur = _mode_info(cur_ref) if cur_ref is not None else None
+    opts = {Q.kCGDisplayShowDuplicateLowResolutionModes: True}
+    raw_refs = Q.CGDisplayCopyAllDisplayModes(int(display_id), opts) or []
+    raw = [_mode_info(m) for m in raw_refs]
+    return displib.dedupe_modes(raw, cur_hz=cur["hz"] if cur else 0.0), cur
+
+
+def display_modes(display_id: int) -> list[dict]:
+    modes, cur = _deduped_modes(int(display_id))
+    cw, ch = (cur["w"], cur["h"]) if cur else (0, 0)
+    return [displib.public_mode(m, cw, ch) for m in modes]
+
+
+def original_resolution(display_id: int) -> dict | None:
+    with _res_lock:
+        entry = _orig_modes.get(int(display_id))
+        return dict(entry[1]) if entry else None
+
+
+def _apply_mode(display_id: int, mode_ref) -> None:
+    err, cfg = Q.CGBeginDisplayConfiguration(None)
+    if err:
+        raise RuntimeError(f"gagal mulai konfigurasi display ({err})")
+    err = Q.CGConfigureDisplayWithDisplayMode(cfg, int(display_id), mode_ref, None)
+    if err:
+        Q.CGCancelDisplayConfiguration(cfg)
+        raise RuntimeError(f"resolusi tidak didukung display ({err})")
+    err = Q.CGCompleteDisplayConfiguration(cfg, Q.kCGConfigureForSession)
+    if err:
+        raise RuntimeError(f"gagal terapkan resolusi ({err})")
+
+
+def set_resolution(display_id: int, *, w: int | None = None, h: int | None = None,
+                   preset: str | None = None, restore: bool = False) -> dict:
+    did = int(display_id)
+    with _res_lock:
+        if restore or preset in ("original", "restore"):
+            entry = _orig_modes.pop(did, None)
+            if entry is None:
+                cur = Q.CGDisplayCopyDisplayMode(did)
+                ci = _mode_info(cur) if cur else {"w": 0, "h": 0, "hidpi": False}
+                return {"changed": False, "restored": True, "w": ci["w"], "h": ci["h"], "hidpi": ci["hidpi"]}
+            orig_ref, orig_meta = entry
+            _apply_mode(did, orig_ref)
+            _sck_content[0] = None
+            time.sleep(0.15)
+            return {"changed": True, "restored": True, "w": orig_meta["w"], "h": orig_meta["h"], "hidpi": orig_meta["hidpi"]}
+
+        modes, cur = _deduped_modes(did)
+        cw, ch = (cur["w"], cur["h"]) if cur else (None, None)
+        target = displib.pick_mode(modes, w=w, h=h, preset=preset, cur_w=cw, cur_h=ch)
+        if target is None:
+            raise ValueError("resolusi yang dipilih tidak tersedia di display ini")
+        if cur and target["w"] == cur["w"] and target["h"] == cur["h"]:
+            return {"changed": False, "restored": False, "w": cur["w"], "h": cur["h"], "hidpi": cur["hidpi"]}
+
+        # Picking back the original resolution restores the exact original CGDisplayModeRef
+        orig = _orig_modes.get(did)
+        if orig and target["w"] == orig[1]["w"] and target["h"] == orig[1]["h"]:
+            orig_ref, orig_meta = _orig_modes.pop(did)
+            _apply_mode(did, orig_ref)
+            _sck_content[0] = None
+            time.sleep(0.15)
+            return {"changed": True, "restored": True, "w": orig_meta["w"], "h": orig_meta["h"], "hidpi": orig_meta["hidpi"]}
+
+        if did not in _orig_modes and cur is not None:
+            _orig_modes[did] = (cur["ref"], {"w": cur["w"], "h": cur["h"], "hidpi": cur["hidpi"]})
+        _apply_mode(did, target["ref"])
+        _sck_content[0] = None
+        time.sleep(0.15)
+        return {"changed": True, "restored": False, "w": target["w"], "h": target["h"], "hidpi": target["hidpi"]}
+
+
+def restore_resolutions() -> bool:
+    """Restore every display modified during this session back to its original resolution."""
+    with _res_lock:
+        items = list(_orig_modes.items())
+        _orig_modes.clear()
+    restored = False
+    for did, (orig_ref, _) in items:
+        try:
+            _apply_mode(did, orig_ref)
+            restored = True
+        except Exception:                               # noqa: BLE001
+            pass
+    if restored:
+        _sck_content[0] = None
+        time.sleep(0.15)
+    return restored
 
 
 # ---------------------------------------------------------------- input
@@ -53,6 +162,18 @@ class MacInput:
 
     def displays(self):
         return displays()
+
+    def display_modes(self, display_id: int):
+        return display_modes(display_id)
+
+    def original_resolution(self, display_id: int):
+        return original_resolution(display_id)
+
+    def set_resolution(self, display_id: int, **kwargs):
+        return set_resolution(display_id, **kwargs)
+
+    def restore_resolutions(self):
+        return restore_resolutions()
 
     def move(self, x, y, held):
         if held == "left":
@@ -187,6 +308,10 @@ class SCKCapture:
         self.SCK = SCK
         self._content = None
 
+    def reset(self):
+        self._content = None
+        _sck_content[0] = None
+
     def _display(self, display_id: int):
         for attempt in range(2):
             if self._content is None or attempt:
@@ -297,7 +422,7 @@ class SCKStreamCapture:
         if err is not None:
             raise RuntimeError(f"stream did not start ({err})")
         with self.lock:
-            self.stream, self.key, self.size = stream, (display_id, w, fps), (w, h)
+            self.stream, self.key, self.size = stream, (display_id, w, fps, dw, dh), (w, h)
             self.latest, self.encoded = None, (-1, None)
 
     def _stop(self):
@@ -308,14 +433,21 @@ class SCKStreamCapture:
             except Exception:                           # noqa: BLE001
                 pass
 
+    def reset(self):
+        """Display resolution changed: drop stream and cached display content so next grab starts fresh."""
+        _sck_content[0] = None
+        self._stop()
+
     def idle(self):
         """No phone is watching: stop capturing (no CPU / GPU spent)."""
         self._stop()
 
     def grab(self, display_id: int, width: int, quality: float, fps: int = 60) -> tuple[bytes, int, int]:
         d = next((x for x in displays() if x["id"] == int(display_id)), None)
+        dw, dh = (int(d["w"]), int(d["h"])) if d else (int(width), 0)
         w = max(64, min(int(width), int((d["w"] if d else width) * 2)))
-        if self.key is None or self.key[0] != int(display_id) or abs(self.key[1] - w) > 8:
+        if (self.key is None or self.key[0] != int(display_id) or abs(self.key[1] - w) > 8
+                or (dh and self.key[3:] != (dw, dh))):
             self._start(int(display_id), w, max(fps, 30))
         with self.lock:
             if self.latest is None:

@@ -11,6 +11,7 @@ the page and the screen are plain HTTP, Tailscale encrypts them.
 from __future__ import annotations
 
 import argparse
+import atexit
 import hashlib
 import hmac
 import json
@@ -29,6 +30,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from control import Controller  # noqa: E402
+import display as displib  # noqa: E402
 import ops_deck  # noqa: E402
 import ws as wslib  # noqa: E402
 
@@ -36,7 +38,7 @@ WEB = HERE / "web"
 CONFIG = Path(os.environ.get("MAC_REMOTE_HOME", Path.home() / ".mac-remote")) / "config.json"
 # where files from the phone go: the Mac's Downloads (the demo keeps them next to its config)
 DOWNLOADS = lambda: Path(os.environ["MAC_REMOTE_DOWNLOADS"]) if os.environ.get("MAC_REMOTE_DOWNLOADS") else Path.home() / "Downloads"
-VERSION = "1.6"
+VERSION = "1.7"
 STATIC = {"/": "index.html", "/index.html": "index.html", "/app.js": "app.js", "/style.css": "style.css",
           "/manifest.webmanifest": "manifest.webmanifest", "/icon.svg": "icon.svg", "/icon-180.png": "icon-180.png",
           "/icon-512.png": "icon-512.png",
@@ -107,6 +109,13 @@ class FrameSource:
         self.share_s = share_s
         self.last: dict = {}
 
+    def clear(self) -> None:
+        with self.lock:
+            self.last = {}
+        rst = getattr(self.capture, "reset", None)
+        if rst:
+            rst()
+
     def region(self, display_id: int, x: float, y: float, side: float, out_px: int, quality: float) -> bytes:
         with self.rlock:
             return self.capture.grab_region(display_id, x, y, side, out_px, quality)
@@ -156,6 +165,8 @@ class Session:
         self.lag_ms = 0.0
         self.good_since = time.monotonic()
         self.lock_on_leave = False
+        self.restore_on_leave = True          # restore Mac's original resolution (e.g. 4K) when the last client leaves
+        self.auto_res_applied = None
         self.watch_only = False               # monitor mode: block all input events server-side
         self.seq = 0                          # last input batch handled: a pointer position is current from here on
 
@@ -311,6 +322,8 @@ class Session:
                 self._adapt((time.monotonic() - sent) * 1000)
         elif t == "cfg":
             release_now = False
+            auto_res = None
+            disp_idx = self.cfg["d"]
             with self.cond:
                 quality = m.get("quality")
                 preset = PRESETS.get(quality)
@@ -324,6 +337,8 @@ class Session:
                     self.cfg["q"] = min(max(float(m["q"]), 0.2), 0.95)
                 if "lockOnLeave" in m:
                     self.lock_on_leave = bool(m["lockOnLeave"])
+                if "restoreOnLeave" in m:
+                    self.restore_on_leave = bool(m["restoreOnLeave"])
                 if "watchOnly" in m:
                     was_watch = self.watch_only
                     self.watch_only = bool(m["watchOnly"])
@@ -334,6 +349,19 @@ class Session:
                     self.cfg["fps"] = min(max(float(m["fps"]), 1), 60)
                 if "d" in m:
                     self.cfg["d"] = int(m["d"])
+                disp_idx = int(self.cfg["d"])
+                req_auto = m.get("autoRes")
+                if req_auto in displib.PRESET_WIDTHS and self.auto_res_applied != (disp_idx, req_auto):
+                    auto_res = req_auto
+                    self.auto_res_applied = (disp_idx, req_auto)
+                elif req_auto == "off":
+                    self.auto_res_applied = None
+            if auto_res:
+                try:
+                    self.H.change_resolution(disp_idx, preset=auto_res, only_if_larger=True)
+                except Exception:                               # noqa: BLE001 - never block streaming
+                    pass
+            with self.cond:
                 self.in_flight = 0
                 self.sent_at = []
                 self.ready = True
@@ -342,6 +370,17 @@ class Session:
             if release_now:
                 with self.H.input_lock:
                     self.H.controller.release_all()
+        elif t == "res":
+            d_idx = int(m.get("d", self.cfg["d"]))
+            res = self.H.change_resolution(
+                d_idx,
+                w=int(m["w"]) if m.get("w") else None,
+                h=int(m["h"]) if m.get("h") else None,
+                preset=str(m["preset"]) if m.get("preset") else None,
+                restore=bool(m.get("restore")),
+            )
+            if self.ws:
+                self.ws.send_text(json.dumps({"t": "res", "ok": True, **res}))
         elif t == "zack":
             with self.cond:
                 self.zoom_in_flight = 0
@@ -377,11 +416,23 @@ class Session:
                 with self.H.input_lock:
                     self.H.controller.handle({"t": "action", "a": "paste"})
 
+    def push_info(self, extra: dict | None = None):
+        payload = {"t": "info", **self.H.info_payload(), **(extra or {})}
+        with self.cond:
+            self.last_etag = ""
+            self.in_flight = 0
+            self.sent_at = []
+            self.cond.notify()
+        if self.ws:
+            try:
+                self.ws.send_text(json.dumps(payload))
+            except wslib.Closed:
+                pass
+
     def run(self):
+        self.H.register_session(self)
         try:
-            self.ws.send_text(json.dumps({"t": "info", "name": self.H.name, "version": VERSION,
-                                          "displays": self.H.controller.b.displays(),
-                                          "zoom": hasattr(self.H.frames.capture, "grab_region")}))
+            self.ws.send_text(json.dumps({"t": "info", **self.H.info_payload()}))
             threading.Thread(target=self.sender, daemon=True).start()
             threading.Thread(target=self.watcher, daemon=True).start()
             if hasattr(self.H.frames.capture, "grab_region"):
@@ -390,7 +441,7 @@ class Session:
                 msg = self.ws.recv()
                 try:
                     self.on_message(msg)
-                except (ValueError, KeyError, TypeError) as exc:
+                except (ValueError, KeyError, TypeError, RuntimeError) as exc:
                     self.ws.send_text(json.dumps({"t": "error", "error": str(exc)[:200]}))
         except wslib.Closed:
             pass
@@ -400,7 +451,7 @@ class Session:
                 self.cond.notify_all()
             with self.H.input_lock:
                 self.H.controller.release_all()            # phone gone mid-drag / with ⌘ held
-            self.H.session_ended(lock=self.lock_on_leave)
+            self.H.session_ended(lock=self.lock_on_leave, sess=self, restore_res=self.restore_on_leave)
 
 
 # ---------------------------------------------------------------- http
@@ -463,8 +514,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._websocket()
         try:
             if u.path == "/api/info":
-                return self._json({"ok": True, "name": self.name, "version": VERSION, "displays": self.controller.b.displays(),
-                                   "cursorInImage": self.cursor_in_image})
+                return self._json({"ok": True, **self.info_payload(), "cursorInImage": self.cursor_in_image})
             if u.path == "/api/ops/status":
                 return self._json(ops_deck.get_status())
             if u.path == "/api/ops/logs":
@@ -490,12 +540,84 @@ class Handler(BaseHTTPRequestHandler):
 
     sessions = [0]
     sessions_lock = threading.Lock()
+    active_sessions: set[Session] = set()
 
     @classmethod
-    def session_ended(cls, lock: bool = False):
+    def display_payload(cls) -> list[dict]:
+        b = cls.controller.b
+        modes_fn = getattr(b, "display_modes", None)
+        orig_fn = getattr(b, "original_resolution", None)
+        out = []
+        for d in b.displays():
+            item = dict(d)
+            if modes_fn:
+                try:
+                    item["modes"] = modes_fn(d["id"])
+                except Exception:                       # noqa: BLE001
+                    item["modes"] = []
+            if orig_fn:
+                try:
+                    item["orig"] = orig_fn(d["id"])
+                except Exception:                       # noqa: BLE001
+                    item["orig"] = None
+            out.append(item)
+        return out
+
+    @classmethod
+    def info_payload(cls) -> dict:
+        b = cls.controller.b
+        return {
+            "name": cls.name,
+            "version": VERSION,
+            "displays": cls.display_payload(),
+            "zoom": hasattr(cls.frames.capture, "grab_region"),
+            "canRes": hasattr(b, "set_resolution"),
+        }
+
+    @classmethod
+    def register_session(cls, sess: Session) -> None:
         with cls.sessions_lock:
-            cls.sessions[0] -= 1
+            cls.active_sessions.add(sess)
+
+    @classmethod
+    def broadcast_info(cls, extra: dict | None = None) -> None:
+        with cls.sessions_lock:
+            targets = list(cls.active_sessions)
+        for s in targets:
+            s.push_info(extra)
+
+    @classmethod
+    def change_resolution(cls, display_idx: int = 0, *, w: int | None = None, h: int | None = None,
+                          preset: str | None = None, restore: bool = False, only_if_larger: bool = False) -> dict:
+        b = cls.controller.b
+        setter = getattr(b, "set_resolution", None)
+        if setter is None:
+            raise ValueError("ganti resolusi tidak didukung di backend ini")
+        ds = b.displays()
+        d = ds[min(max(int(display_idx), 0), len(ds) - 1)]
+        if only_if_larger and preset in displib.PRESET_WIDTHS and d["w"] <= displib.PRESET_WIDTHS[preset]:
+            return {"changed": False, "restored": False, "w": int(d["w"]), "h": int(d["h"]), "hidpi": False}
+        res = setter(d["id"], w=w, h=h, preset=preset, restore=restore)
+        if res.get("changed"):
+            cls.frames.clear()
+            cls.broadcast_info({"resChanged": res})
+        return res
+
+    @classmethod
+    def session_ended(cls, lock: bool = False, sess: Session | None = None, restore_res: bool = True):
+        with cls.sessions_lock:
+            if sess is not None:
+                cls.active_sessions.discard(sess)
+            cls.sessions[0] = max(0, cls.sessions[0] - 1)
             idle = cls.sessions[0] <= 0
+        if idle and restore_res:
+            restore_fn = getattr(cls.controller.b, "restore_resolutions", None)
+            if restore_fn:
+                try:
+                    if restore_fn():
+                        cls.frames.clear()
+                except Exception:                               # noqa: BLE001
+                    pass
         if idle and lock:
             # away from home: the last phone left, lock the Mac so nobody at the desk sees or uses the session
             with cls.input_lock:
@@ -584,6 +706,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": False, "error": "not found"}, 404)
             except (ValueError, KeyError, TypeError) as exc:
                 return self._json({"ok": False, "error": str(exc)[:200]}, 400)
+        if u.path == "/api/res":
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(min(n, 64_000)) or b"{}")
+                res = self.change_resolution(
+                    int(body.get("d", 0)),
+                    w=int(body["w"]) if body.get("w") else None,
+                    h=int(body["h"]) if body.get("h") else None,
+                    preset=str(body["preset"]) if body.get("preset") else None,
+                    restore=bool(body.get("restore")),
+                )
+                return self._json({"ok": True, **res, "displays": self.display_payload()})
+            except (ValueError, KeyError, TypeError, RuntimeError) as exc:
+                return self._json({"ok": False, "error": str(exc)[:200]}, 400)
         if u.path != "/api/input":
             return self._json({"ok": False, "error": "not found"}, 404)
         try:
@@ -637,6 +773,9 @@ def serve(port: int, demo: bool, host: str = "0.0.0.0"):
     Handler.controller = Controller(inp)
     Handler.frames = FrameSource(cap, inp.displays)
     Handler.cursor_in_image = bool(getattr(cap, "cursor_in_image", True))
+    restore_fn = getattr(inp, "restore_resolutions", None)
+    if restore_fn:
+        atexit.register(restore_fn)
     threading.Thread(target=watchdog, args=(Handler.controller,), daemon=True).start()
     srv = Server((host, port), Handler)
     print(f"Mac Remote · {name} · port {port}")
@@ -655,6 +794,9 @@ def serve(port: int, demo: bool, host: str = "0.0.0.0"):
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        if restore_fn:
+            restore_fn()
 
 
 def main(argv=None):

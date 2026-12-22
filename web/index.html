@@ -30,6 +30,7 @@
       <span id="fps"></span><span id="label" hidden>Mac Remote</span>
       <span class="right">
         <button id="viewReset" hidden title="Balik ke ukuran layar penuh">1×</button>
+        <button id="resBtn" hidden title="Resolusi layar Mac (biar nggak kekecilan di HP)">1080p ▾</button>
         <button id="dispBtn" hidden title="Ganti layar">▣ 1</button>
         <button id="fullBtn" title="Layar penuh">⤢</button>
         <button id="gearBtn" title="Pengaturan">⚙</button>
@@ -61,6 +62,23 @@
     <p class="muted" id="clipLast"></p>
   </div>
 </div>
+<div id="resSheet" hidden>
+  <div class="card">
+    <div class="sheethead"><b>🖥 Resolusi Layar Mac</b><button id="resSheetClose">Selesai</button></div>
+    <p class="muted" id="resCurrent">Aktif: –</p>
+    <div class="res-presets">
+      <button class="res-pre" data-preset="original" id="resOrigBtn"><strong>Asli</strong><small id="resOrigSub">Balik normal</small></button>
+      <button class="res-pre" data-preset="1080p"><strong>1080p</strong><small>Nyaman di HP (2× dari 4K)</small></button>
+      <button class="res-pre" data-preset="900p"><strong>900p</strong><small>Lebih besar &amp; lega</small></button>
+      <button class="res-pre" data-preset="720p"><strong>720p</strong><small>Super besar (3× dari 4K)</small></button>
+    </div>
+    <h3>Otomatis</h3>
+    <label>Ubah pas HP nyambung <select id="resAutoSel"><option value="1080p">1080p (Disarankan untuk 4K)</option><option value="900p">900p (Lebih besar)</option><option value="720p">720p (Super besar)</option><option value="off">Mati (tetap resolusi asli)</option></select></label>
+    <label>Balikin ke asli pas HP putus <input type="checkbox" id="resRestoreChk"></label>
+    <h3>Semua Resolusi Layar Ini</h3>
+    <div id="resModes" class="res-modes"></div>
+  </div>
+</div>
 <textarea id="ime" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="ketik ke Mac"></textarea>
 <div id="toast" hidden></div>
 <div id="sheet" hidden>
@@ -72,8 +90,10 @@
       <input id="addLink" placeholder="Tempel link dari Mac lain (http://…:8787/?token=…)" autocomplete="off" autocapitalize="off" spellcheck="false">
       <button>Tambah</button>
     </form>
-    <h3>Tampilan</h3>
-    <label>Kualitas layar <select id="setQuality"><option value="auto">Auto (ikut sinyal, buat di luar rumah)</option><option value="low">Hemat (cepat)</option><option value="mid">Normal</option><option value="high">Tajam</option></select></label>
+    <h3>Tampilan &amp; Resolusi Mac</h3>
+    <label>Resolusi otomatis (dari 4K) <select id="setAutoRes"><option value="1080p">1080p (Disarankan)</option><option value="900p">900p (Lebih besar)</option><option value="720p">720p (Super besar)</option><option value="off">Mati (tetap asli)</option></select></label>
+    <label>Balikin resolusi asli pas HP putus <input type="checkbox" id="setRestoreLeave"></label>
+    <label>Kualitas gambar <select id="setQuality"><option value="auto">Auto (ikut sinyal, buat di luar rumah)</option><option value="low">Hemat (cepat)</option><option value="mid">Normal</option><option value="high">Tajam</option></select></label>
     <label>Maks fps <select id="setFps"><option>10</option><option>15</option><option>24</option><option>30</option><option>60</option></select></label>
     <label>Baris F1–F12 <input type="checkbox" id="setFrow"></label>
     <label>Bunyi tombol <input type="checkbox" id="setSound"></label>

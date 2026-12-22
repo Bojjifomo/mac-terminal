@@ -1221,6 +1221,24 @@ function bindUI() {
   });
   bindSet("#setQuality", "quality", String, sendCfg);
   bindSet("#setFps", "fps", Number, sendCfg);
+  $("#setMacRes").addEventListener("change", async e => {
+    const val = e.target.value;
+    const body = val === "restore" ? { d: S.display, restore: true }
+      : { d: S.display, w: +val.split("x")[0], h: +val.split("x")[1] };
+    const ws = live.ws;
+    if (ws && ws.readyState === 1) {
+      ws.send(JSON.stringify({ t: "res", ...body }));
+      toast("Mengubah resolusi layar Mac…", 1800);
+      return;
+    }
+    try {
+      const r = await fetch(api("/api/res"), { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify(body) });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.error || r.status);
+      if (S.info && j.displays) applyInfo({ ...S.info, displays: j.displays });
+      toast(`Resolusi Mac: ${j.w}×${j.h}`);
+    } catch (err) { toast("✗ " + err.message, 3200); }
+  });
   bindSet("#setKeepAlive", "keepAlive", Boolean);
   bindSet("#setAlertDisc", "alertDisc", Boolean);
   bindSet("#setHud", "showHud", Boolean, syncSettingsUI);

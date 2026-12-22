@@ -130,14 +130,14 @@ body.full #screen { max-height: none; }
 /* wide screen (iPhone Duo open flat, iPad, a phone on its side): picture on top, keyboard with the trackpad
    beside it, so nothing falls off the bottom */
 @media (orientation: landscape) {
-  :root { --kh: clamp(22px, 5.6vh, 42px); --scr-max: 50vh; }
+  :root { --kh: clamp(21px, 4.9vh, 38px); --scr-max: 56vh; }
   #mac { max-width: none; }
   #base { display: grid; grid-template-columns: minmax(0, 1fr) minmax(160px, 30%); grid-template-rows: auto minmax(0, 1fr);
     column-gap: 10px; row-gap: 6px; }
   #tools { grid-column: 1 / -1; }
   #kb { grid-column: 1; grid-row: 2; align-self: start; }
   #pad { grid-column: 2; grid-row: 2; width: 100%; min-height: 0; height: 100%; align-self: stretch; }
-  @supports (height: 1dvh) { :root { --kh: clamp(22px, 5.6dvh, 42px); --scr-max: 50dvh; } }
+  @supports (height: 1dvh) { :root { --kh: clamp(21px, 4.9dvh, 38px); --scr-max: 56dvh; } }
 }
 
 /* a phone on its side: picture left, keyboard + trackpad right */
@@ -193,3 +193,27 @@ body.full #screen { max-height: none; }
 #clipSheet .row2 button { flex: 1; }
 @media (max-width: 520px) { #ctx .app { display: none; } }
 #ctx button[data-tkey] { font-variant-numeric: tabular-nums; }
+
+/* ---------- resolution picker ---------- */
+#chin button.res-scaled { border-color: rgba(79,140,255,.7); background: rgba(79,140,255,.18); color: #dce8ff; }
+#resSheet { position: fixed; inset: 0; z-index: 30; background: rgba(0,0,0,.55); display: flex; align-items: flex-end; justify-content: center; }
+#resSheet[hidden] { display: none; }
+#resSheet .card { width: 100%; max-width: 520px; max-height: 86vh; overflow: auto; background: #1c1c20; border-radius: 16px 16px 0 0;
+  padding: 14px 16px max(16px, env(safe-area-inset-bottom)); }
+#resSheet h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); margin: 16px 0 8px; }
+#resSheet label { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid #2a2a30; }
+#resSheet select { max-width: 58%; background: #2a2a30; color: inherit; border: 1px solid #3a3a42; border-radius: 8px; padding: 6px 8px; font-size: 15px; }
+.res-presets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 10px 0 6px; }
+.res-pre { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 10px 12px; border-radius: 10px;
+  background: #26272d; border: 1px solid #3a3a42; text-align: left; }
+.res-pre strong { font-size: 14px; color: #f1f3f7; }
+.res-pre small { font-size: 11px; color: var(--muted); }
+.res-pre.active { background: rgba(79,140,255,.22); border-color: var(--accent); }
+.res-pre.active small { color: #c7dbff; }
+.res-pre:active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.res-modes { display: flex; flex-wrap: wrap; gap: 6px; }
+.res-mode { display: inline-flex; align-items: center; gap: 5px; padding: 7px 10px; border-radius: 8px;
+  background: #26272d; border: 1px solid #3a3a42; font-size: 12px; font-variant-numeric: tabular-nums; }
+.res-mode .hi { font-size: 9.5px; padding: 1px 4px; border-radius: 4px; background: rgba(255,255,255,.1); color: #bfc6d4; }
+.res-mode.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.res-mode.active .hi { background: rgba(255,255,255,.24); color: #fff; }

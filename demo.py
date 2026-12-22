@@ -8,12 +8,24 @@ import io
 import threading
 import time
 
+import display as displib
+
 W, H = 1512, 982                                      # a 14" MacBook Pro, in points
+DEMO_MODES = [
+    {"w": 3840, "h": 2160, "hidpi": False, "hz": 60.0, "usable": True},
+    {"w": 2560, "h": 1440, "hidpi": True, "hz": 60.0, "usable": True},
+    {"w": 1920, "h": 1080, "hidpi": True, "hz": 60.0, "usable": True},
+    {"w": 1600, "h": 900, "hidpi": True, "hz": 60.0, "usable": True},
+    {"w": 1512, "h": 982, "hidpi": True, "hz": 120.0, "usable": True},
+    {"w": 1280, "h": 720, "hidpi": True, "hz": 60.0, "usable": True},
+]
 
 
 class DemoInput:
-    def __init__(self):
-        self.x, self.y = W / 2, H / 2
+    def __init__(self, width: int = W, height: int = H):
+        self.w, self.h = float(width), float(height)
+        self._orig_res: dict | None = None
+        self.x, self.y = self.w / 2, self.h / 2
         self.text_buf = "Ketik dari HP, muncul di sini.\n"
         self.log: list[tuple] = []
         self.lock = threading.Lock()
@@ -29,7 +41,49 @@ class DemoInput:
         return self.x, self.y
 
     def displays(self):
-        return [{"id": 1, "x": 0.0, "y": 0.0, "w": float(W), "h": float(H)}]
+        return [{"id": 1, "x": 0.0, "y": 0.0, "w": self.w, "h": self.h}]
+
+    def display_modes(self, display_id: int):
+        modes = displib.dedupe_modes(DEMO_MODES)
+        return [displib.public_mode(m, self.w, self.h) for m in modes]
+
+    def original_resolution(self, display_id: int):
+        return dict(self._orig_res) if self._orig_res else None
+
+    def set_resolution(self, display_id: int, *, w: int | None = None, h: int | None = None,
+                       preset: str | None = None, restore: bool = False) -> dict:
+        if restore or preset in ("original", "restore"):
+            if not self._orig_res:
+                return {"changed": False, "restored": True, "w": int(self.w), "h": int(self.h), "hidpi": True}
+            orig = self._orig_res
+            self._orig_res = None
+            self.w, self.h = float(orig["w"]), float(orig["h"])
+            self.x, self.y = min(self.x, self.w - 1), min(self.y, self.h - 1)
+            self._touch("res", int(self.w), int(self.h))
+            return {"changed": True, "restored": True, "w": int(self.w), "h": int(self.h), "hidpi": bool(orig["hidpi"])}
+        modes = displib.dedupe_modes(DEMO_MODES)
+        target = displib.pick_mode(modes, w=w, h=h, preset=preset, cur_w=self.w, cur_h=self.h)
+        if target is None:
+            raise ValueError("resolusi tidak tersedia")
+        if int(self.w) == target["w"] and int(self.h) == target["h"]:
+            return {"changed": False, "restored": False, "w": target["w"], "h": target["h"], "hidpi": target["hidpi"]}
+        if self._orig_res and target["w"] == self._orig_res["w"] and target["h"] == self._orig_res["h"]:
+            self._orig_res = None
+            restored = True
+        else:
+            if self._orig_res is None:
+                self._orig_res = {"w": int(self.w), "h": int(self.h), "hidpi": True}
+            restored = False
+        self.w, self.h = float(target["w"]), float(target["h"])
+        self.x, self.y = min(self.x, self.w - 1), min(self.y, self.h - 1)
+        self._touch("res", int(self.w), int(self.h))
+        return {"changed": True, "restored": restored, "w": int(self.w), "h": int(self.h), "hidpi": bool(target["hidpi"])}
+
+    def restore_resolutions(self) -> bool:
+        if not self._orig_res:
+            return False
+        self.set_resolution(1, restore=True)
+        return True
 
     def move(self, x, y, held):
         self.x, self.y = x, y
@@ -83,25 +137,29 @@ class DemoCapture:
         self.inp = inp
         self.clock = clock                             # tests turn the menu-bar clock off: a still screen stays still
 
+    def reset(self):
+        self._wall = None
+
     def grab(self, display_id: int, width: int, quality: float):
         from PIL import Image, ImageDraw
-        w = max(64, min(int(width), W * 2))
-        h = int(round(w * H / W))
-        s = w / W
-        if getattr(self, "_wall", (0,))[0] != w:       # wallpaper, drawn once per size
+        dw, dh = self.inp.w, self.inp.h
+        w = max(64, min(int(width), int(dw) * 2))
+        h = int(round(w * dh / dw))
+        s = w / dw
+        if getattr(self, "_wall", None) is None or self._wall[0] != (w, h):       # wallpaper, drawn once per size
             wall = Image.new("RGB", (w, h))
             wd = ImageDraw.Draw(wall)
             for i in range(h):
                 t = i / h
                 wd.line([(0, i), (w, i)], fill=(int(30 + 60 * t), int(40 + 30 * t), int(90 + 80 * (1 - t))))
-            self._wall = (w, wall)
+            self._wall = ((w, h), wall)
         im = self._wall[1].copy()
         d = ImageDraw.Draw(im)
         d.rectangle([0, 0, w, 24 * s], fill=(235, 235, 240))  # menu bar
-        d.text((14 * s, 5 * s), "  Finder   File   Edit   View   Go   Window   Help", fill=(20, 20, 20))
+        d.text((14 * s, 5 * s), f"  Finder   File   Edit   View   Go   Window   Help   [{int(dw)}x{int(dh)}]", fill=(20, 20, 20))
         if self.clock:
             d.text((w - 120 * s, 5 * s), time.strftime("%a %H:%M"), fill=(20, 20, 20))
-        x0, y0, x1, y1 = 160 * s, 110 * s, 1100 * s, 720 * s  # notes window
+        x0, y0, x1, y1 = min(160, dw * 0.1) * s, min(110, dh * 0.1) * s, min(1100, dw * 0.85) * s, min(720, dh * 0.78) * s
         d.rounded_rectangle([x0, y0, x1, y1], radius=12 * s, fill=(250, 250, 250))
         d.rounded_rectangle([x0, y0, x1, y0 + 34 * s], radius=12 * s, fill=(225, 225, 230))
         for k, c in enumerate([(255, 95, 87), (254, 188, 46), (40, 200, 64)]):
@@ -119,9 +177,10 @@ class DemoCapture:
     def grab_region(self, display_id: int, x: float, y: float, side: float, out_px: int, quality: float) -> bytes:
         """The magnifier's piece: drawn at Retina size (2 px per point) and cut out, like the Mac does."""
         from PIL import Image
-        full, w, h = self.grab(display_id, W * 2, 0.95)
+        dw = self.inp.w
+        full, w, h = self.grab(display_id, int(dw) * 2, 0.95)
         im = Image.open(io.BytesIO(full))
-        s = w / W
+        s = w / dw
         box = tuple(int(round(v * s)) for v in (x, y, x + side, y + side))
         crop = im.crop(box).resize((int(out_px), int(out_px)), Image.LANCZOS)
         buf = io.BytesIO()

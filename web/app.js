@@ -13,6 +13,8 @@ const S = {
   quality: store.get("quality", "auto"),         // auto = follows the signal (away from home)
   sound: store.get("sound", true),
   lockLeave: store.get("lockLeave", false),
+  autoRes: store.get("autoRes", "1080p"),         // 4K Mac -> auto switch to 1080p on iPhone/Duo for easy control
+  restoreLeave: store.get("restoreLeave", true),  // restore original Mac resolution (4K) when phone disconnects
   fps: store.get("fps", 24),
   frow: store.get("frow", false),
   speed: store.get("speed", 1.6),
@@ -88,6 +90,71 @@ function fitScreen() {
   el.style.width = w + "px";
   el.style.height = w / a + "px";
 }
+function resShort(w, h) {
+  w = Math.round(w); h = Math.round(h);
+  if (w >= 3600) return "4K";
+  if (w === 2560 && h === 1440) return "1440p";
+  if (w === 1920 && h === 1080) return "1080p";
+  if (w === 1600 && h === 900) return "900p";
+  if (w === 1280 && h === 720) return "720p";
+  return `${w}×${h}`;
+}
+function paintResBtn() {
+  const b = $("#resBtn");
+  const d = (S.info?.displays || [])[S.display];
+  const can = !!(S.info?.canRes && d);
+  b.hidden = !can;
+  if (!can) return;
+  b.textContent = `${resShort(d.w, d.h)} ▾`;
+  b.classList.toggle("res-scaled", !!d.orig);
+}
+function renderResSheet() {
+  const d = (S.info?.displays || [])[S.display];
+  if (!d) return;
+  const curTxt = `${Math.round(d.w)}×${Math.round(d.h)} (${resShort(d.w, d.h)})`;
+  $("#resCurrent").textContent = d.orig
+    ? `Aktif: ${curTxt} · Asli: ${d.orig.w}×${d.orig.h} (${resShort(d.orig.w, d.orig.h)})`
+    : `Aktif: ${curTxt} (resolusi asli)`;
+  $("#resOrigSub").textContent = d.orig ? `Balik ke ${resShort(d.orig.w, d.orig.h)} (${d.orig.w}×${d.orig.h})` : "Sedang di resolusi asli";
+  $("#resOrigBtn").classList.toggle("active", !d.orig);
+  const presetTargets = { "1080p": 1920, "900p": 1600, "720p": 1280 };
+  document.querySelectorAll("#resSheet .res-pre[data-preset]").forEach(btn => {
+    const p = btn.dataset.preset;
+    if (p === "original") return;
+    const tw = presetTargets[p];
+    btn.classList.toggle("active", Math.abs(d.w - tw) <= 100);
+  });
+  $("#resAutoSel").value = S.autoRes;
+  $("#resRestoreChk").checked = S.restoreLeave;
+  const box = $("#resModes");
+  const modes = d.modes || [];
+  box.innerHTML = modes.length ? "" : '<span class="muted">Daftar mode resolusi tidak tersedia.</span>';
+  modes.forEach(m => {
+    const btn = document.createElement("button");
+    btn.className = "res-mode" + (m.current ? " active" : "");
+    btn.dataset.rw = String(m.w);
+    btn.dataset.rh = String(m.h);
+    btn.innerHTML = `${m.w}×${m.h}` + (m.hidpi ? '<span class="hi">HiDPI</span>' : "");
+    box.append(btn);
+  });
+}
+async function requestRes(payload) {
+  if (!dev()) return;
+  const body = { d: S.display, ...payload };
+  const ws = live.ws;
+  if (ws && ws.readyState === 1) {
+    ws.send(JSON.stringify({ t: "res", ...body }));
+    toast("Mengubah resolusi layar Mac…", 1800);
+    return;
+  }
+  try {
+    const r = await fetch(api("/api/res"), { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify(body) });
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || r.status);
+    if (S.info && j.displays) applyInfo({ ...S.info, displays: j.displays });
+    toast(j.restored ? `🖥 Balik ke asli (${j.w}×${j.h})` : `🖥 Resolusi: ${resShort(j.w, j.h)} (${j.w}×${j.h})`);
+  } catch (e) { toast("✗ " + e.message, 3200); }
+}
 function applyInfo(j) {
   S.info = j;
   dev().name = j.name;
@@ -98,6 +165,8 @@ function applyInfo(j) {
   $("#dispBtn").textContent = "▣ " + (S.display + 1);
   const d = (j.displays || [])[S.display];
   if (d) { $("#screen").style.aspectRatio = `${d.w} / ${d.h}`; live.sw = d.w; live.sh = d.h; }
+  paintResBtn();
+  if (!$("#resSheet").hidden) renderResSheet();
   fitScreen();
 }
 async function loadInfo() {
@@ -128,7 +197,7 @@ function frameSpec() {
 function sendCfg() {
   const ws = live.ws;
   if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: "cfg", ...frameSpec(), quality: S.quality, fps: S.fps, d: S.display,
-    lockOnLeave: S.lockLeave }));
+    lockOnLeave: S.lockLeave, autoRes: S.autoRes, restoreOnLeave: S.restoreLeave }));
 }
 // round trip to the Mac every 2 s: shown under the screen, so a bad signal is visible, not a mystery
 setInterval(() => {
@@ -176,10 +245,23 @@ function onText(m) {
   if (m.t === "pong") { live.rtt = Math.round(performance.now() - m.ts); return; }
   if (m.t === "clip") return onMacClip(m.s);
   if (m.t === "app") return renderTouchBar(m);
-  if (m.t === "info") { applyInfo({ ok: true, ...m }); loupe.serverZoom = !!m.zoom; loupe.sentOn = false; }
+  if (m.t === "info") {
+    applyInfo({ ok: true, ...m });
+    loupe.serverZoom = !!m.zoom;
+    loupe.sentOn = false;
+    if (m.resChanged && m.resChanged.changed) {
+      const r = m.resChanged;
+      toast(r.restored ? `🖥 Resolusi balik ke asli (${r.w}×${r.h})` : `🖥 Resolusi Mac: ${resShort(r.w, r.h)} (${r.w}×${r.h})`, 2600);
+    }
+  } else if (m.t === "res" && m.ok && !m.changed) {
+    toast(`🖥 Sudah di ${resShort(m.w, m.h)} (${m.w}×${m.h})`, 1800);
+  }
   else if (m.t === "zoomoff") loupe.serverZoom = false;
   else if (m.t === "cursor") setCursor(m.c);
-  else if (m.t === "error") setStatus(`${dev().name}: ${m.error}`);
+  else if (m.t === "error") {
+    if (live.drawn > 0) toast(`✗ ${m.error}`, 3200);
+    else setStatus(`${dev().name}: ${m.error}`);
+  }
 }
 async function drawJpeg(blob) {
   const bmp = await createImageBitmap(blob);
@@ -942,7 +1024,7 @@ function codeToKey(code) {
 function hardwareKeys() {
   document.addEventListener("keydown", e => {
     const t = e.target;
-    if (!dev() || t.closest && (t.closest("input, textarea, select") || t.closest("#sheet, #clipSheet"))) return;
+    if (!dev() || t.closest && (t.closest("input, textarea, select") || t.closest("#sheet, #clipSheet, #resSheet"))) return;
     const k = codeToKey(e.code);
     if (!k) return;                                               // a lone modifier, media key, …
     e.preventDefault();
@@ -966,6 +1048,8 @@ function renderSheet() {
       <button class="use" data-use="${i}">${i === S.cur ? "Dipakai" : "Pakai"}</button><button data-del="${i}">Hapus</button>`;
     list.append(row);
   });
+  $("#setAutoRes").value = S.autoRes;
+  $("#setRestoreLeave").checked = S.restoreLeave;
   $("#setQuality").value = S.quality;
   $("#setFps").value = String(S.fps);
   $("#setFrow").checked = S.frow;
@@ -1035,6 +1119,19 @@ function bind() {
     if (S.devices.length === 2) return switchDevice(1 - S.cur);       // two Macs: one tap flips
     $("#sheet").hidden = false; renderSheet();
   };
+  $("#resBtn").onclick = () => { renderResSheet(); $("#resSheet").hidden = false; };
+  $("#resSheetClose").onclick = () => ($("#resSheet").hidden = true);
+  $("#resSheet").addEventListener("click", e => {
+    if (e.target.id === "resSheet") { $("#resSheet").hidden = true; return; }
+    const pre = e.target.closest(".res-pre[data-preset]");
+    if (pre) {
+      const p = pre.dataset.preset;
+      requestRes(p === "original" ? { restore: true } : { preset: p });
+      return;
+    }
+    const mode = e.target.closest(".res-mode[data-rw]");
+    if (mode) requestRes({ w: +mode.dataset.rw, h: +mode.dataset.rh });
+  });
   $("#gearBtn").onclick = () => { $("#sheet").hidden = false; renderSheet(); };
   $("#closeSheet").onclick = () => ($("#sheet").hidden = true);
   $("#sheet").addEventListener("click", e => { if (e.target.id === "sheet") $("#sheet").hidden = true; });
@@ -1083,6 +1180,20 @@ function bind() {
     store.set(key, S[key]);
     after && after();
   });
+  const syncAutoRes = () => {
+    $("#setAutoRes").value = S.autoRes;
+    $("#resAutoSel").value = S.autoRes;
+    sendCfg();
+  };
+  const syncRestore = () => {
+    $("#setRestoreLeave").checked = S.restoreLeave;
+    $("#resRestoreChk").checked = S.restoreLeave;
+    sendCfg();
+  };
+  setting("#setAutoRes", "autoRes", String, syncAutoRes);
+  setting("#resAutoSel", "autoRes", String, syncAutoRes);
+  setting("#setRestoreLeave", "restoreLeave", Boolean, syncRestore);
+  setting("#resRestoreChk", "restoreLeave", Boolean, syncRestore);
   setting("#setQuality", "quality", String, sendCfg);
   setting("#setFps", "fps", Number, sendCfg);
   setting("#setFrow", "frow", Boolean, buildKeyboard);
@@ -1114,7 +1225,7 @@ function bind() {
   let rz = null;
   window.addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(sendCfg, 300); });
   // stop iOS from scrolling / zooming the page itself
-  document.addEventListener("touchmove", e => { if (!e.target.closest("#sheet, #clipSheet")) e.preventDefault(); }, { passive: false });
+  document.addEventListener("touchmove", e => { if (!e.target.closest("#sheet, #clipSheet, #resSheet")) e.preventDefault(); }, { passive: false });
   document.addEventListener("gesturestart", e => e.preventDefault());
 }
 

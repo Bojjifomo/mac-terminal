@@ -470,5 +470,75 @@ class AdaptiveTest(unittest.TestCase):
         self.assertEqual(inp.log[0], ("key", 12, True, 0x40000 | 0x100000))   # ⌃⌘Q
 
 
+class DisplayModeTest(unittest.TestCase):
+    def test_dedupe_prefers_hidpi_and_filters_unusable(self):
+        import display as D
+        raw = [
+            {"w": 1920, "h": 1080, "hidpi": False, "hz": 60.0, "usable": True},
+            {"w": 1920, "h": 1080, "hidpi": True, "hz": 60.0, "usable": True},
+            {"w": 1920, "h": 1080, "hidpi": True, "hz": 30.0, "usable": True},
+            {"w": 3840, "h": 2160, "hidpi": False, "hz": 60.0, "usable": True},
+            {"w": 640, "h": 480, "hidpi": False, "hz": 60.0, "usable": True},
+            {"w": 1280, "h": 720, "hidpi": True, "hz": 60.0, "usable": False},
+        ]
+        modes = D.dedupe_modes(raw, cur_hz=60.0)
+        self.assertEqual([(m["w"], m["h"], m["hidpi"], m["hz"]) for m in modes], [
+            (3840, 2160, False, 60.0),
+            (1920, 1080, True, 60.0),
+        ])
+
+    def test_pick_mode_matches_aspect_ratio_for_presets(self):
+        import display as D
+        modes = [
+            {"w": 3840, "h": 2160, "hidpi": False, "hz": 60.0},
+            {"w": 2560, "h": 1440, "hidpi": True, "hz": 60.0},
+            {"w": 1920, "h": 1080, "hidpi": True, "hz": 60.0},
+            {"w": 1512, "h": 982, "hidpi": True, "hz": 120.0},
+            {"w": 1280, "h": 720, "hidpi": True, "hz": 60.0},
+            {"w": 1147, "h": 745, "hidpi": True, "hz": 120.0},
+        ]
+        # 4K 16:9 -> 1080p picks 1920x1080, 720p picks 1280x720
+        m1080 = D.pick_mode(modes, preset="1080p", cur_w=3840, cur_h=2160)
+        self.assertEqual((m1080["w"], m1080["h"]), (1920, 1080))
+        m720 = D.pick_mode(modes, preset="720p", cur_w=3840, cur_h=2160)
+        self.assertEqual((m720["w"], m720["h"]), (1280, 720))
+        # 16:10 MacBook Pro -> 720p keeps 16:10 aspect (1147x745) instead of letterboxing to 16:9
+        m_mbp = D.pick_mode(modes, preset="720p", cur_w=1512, cur_h=982)
+        self.assertEqual((m_mbp["w"], m_mbp["h"]), (1147, 745))
+
+
+class ResolutionFlowTest(unittest.TestCase):
+    def test_4k_auto_switches_to_1080p_and_restores_when_last_client_leaves(self):
+        inp = DemoInput(width=3840, height=2160)
+        server.Handler.controller = control.Controller(inp)
+        server.Handler.frames = server.FrameSource(DemoCapture(inp, clock=False), inp.displays, share_s=0)
+        server.Handler.sessions[0] = 1
+        server.Handler.active_sessions.clear()
+
+        sess = server.Session(None, server.Handler)
+        sess.on_message(json.dumps({"t": "cfg", "w": 1280, "fps": 24, "autoRes": "1080p", "restoreOnLeave": True}))
+        self.assertEqual((inp.w, inp.h), (1920.0, 1080.0))
+        self.assertEqual(inp.original_resolution(1)["w"], 3840)
+
+        # Manual switch to 720p preserves 3840x2160 as original
+        sess.on_message(json.dumps({"t": "res", "preset": "720p"}))
+        self.assertEqual((inp.w, inp.h), (1280.0, 720.0))
+        self.assertEqual(inp.original_resolution(1)["w"], 3840)
+
+        # Last client disconnects -> automatically restored to 4K!
+        server.Handler.session_ended(lock=False, sess=sess, restore_res=True)
+        self.assertEqual((inp.w, inp.h), (3840.0, 2160.0))
+        self.assertIsNone(inp.original_resolution(1))
+
+    def test_auto_res_does_not_shrink_display_already_at_or_below_target(self):
+        inp = DemoInput(width=1512, height=982)
+        server.Handler.controller = control.Controller(inp)
+        server.Handler.frames = server.FrameSource(DemoCapture(inp, clock=False), inp.displays, share_s=0)
+        sess = server.Session(None, server.Handler)
+        sess.on_message(json.dumps({"t": "cfg", "w": 1280, "fps": 24, "autoRes": "1080p"}))
+        self.assertEqual((inp.w, inp.h), (1512.0, 982.0))
+        self.assertIsNone(inp.original_resolution(1))
+
+
 if __name__ == "__main__":
     unittest.main()
