@@ -14,6 +14,7 @@
 | --- | ---: | --- |
 | `control.py` | 232 | Turns the phone's events into mouse / keyboard actions on a backend. · exports: `Controller` |
 | `demo.py` | 130 | A pretend Mac for trying the app without one (`python3 server.py --demo`) and for the tests. · exports: `DemoInput`, `DemoCapture` |
+| `health.py` | 100 | Capture health + event log (`~/.mac-remote/mac-remote.log`), decides when the app restarts itself. · exports: `open_log`, `tail`, `Health` |
 | `keys.py` | 44 | macOS virtual key codes (ANSI layout) and modifier flags. Pure: no macOS imports, so it is testable anywhere. · exports: `flags_for`, `resolve` |
 | `macbackend.py` | 442 | macOS side: screen capture (ScreenCaptureKit, else CoreGraphics) and input (Quartz events). · exports: `displays`, `MacInput`, `SCKCapture`, `SCKStreamCapture`, `CGCapture`, `make_capture`, `grab_region`, `doctor` |
 | `ops_deck.py` | 531 | Mac Mini 1-Tap Ops Deck backend (stdlib-only, safe whitelisted operations). · exports: `load_services`, `host_metrics`, `get_status`, `pull_service`, `restart_service`, `update_all`, `tail_logs`, `backup_databases` |
@@ -25,6 +26,8 @@
 
 | File | Lines | Purpose & Exports |
 | --- | ---: | --- |
+| `tests/mac_check.py` | 100 | Harness for a real Mac: the macOS calls the app relies on |
+| `tests/phone_check.py` | 150 | Harness: phone-sized browser against the demo app with a missing screen |
 | `tests/test_ops_deck.py` | 158 | Unit and HTTP integration tests for Mac Mini 1-Tap Ops Deck. · exports: `test_ops_deck_status_pull_logs_and_wal_backup`, `test_ops_http_routes_require_token` |
 | `tests/test_remote.py` | 475 | tests module (475 lines) · exports: `Clock`, `KeysTest`, `ControllerTest`, `ServerTest`, `WebSocketTest`, `AdaptiveTest` |
 

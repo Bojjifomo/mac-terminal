@@ -26,4 +26,15 @@ if ! .venv/bin/python server.py --doctor; then
   read -r -p "Enter buat tutup." _; exit 1
 fi
 # -i: no idle sleep, -s: no system sleep on power: the Mac stays reachable from outside while this runs
-exec caffeinate -is .venv/bin/python server.py
+# Crashed: start again after 3 seconds, unless it keeps failing right away (say, the port is taken by another window).
+# Ctrl+C (exit 0) or a closed window ends it for real.
+trap 'exit 0' INT TERM HUP
+quick=0
+while true; do
+  t0=$SECONDS
+  caffeinate -is .venv/bin/python server.py && break
+  if [ $((SECONDS - t0)) -lt 20 ]; then quick=$((quick + 1)); else quick=0; fi
+  if [ "$quick" -ge 3 ]; then read -r -p "Gagal nyala 3x (lihat error di atas; mungkin udah jalan di jendela lain). Enter buat tutup." _; exit 1; fi
+  echo "Mac Remote berhenti karena error, nyala lagi 3 detik lagi (Ctrl+C buat stop)…"
+  sleep 3
+done

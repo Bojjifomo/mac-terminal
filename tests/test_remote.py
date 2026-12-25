@@ -657,6 +657,41 @@ class MacDisplayTest(unittest.TestCase):
         with self.assertRaisesRegex(LookupError, "layar Mac mati"):
             self.m._find_display(self.SCK, 2)
 
+    def test_app_starts_without_a_display_and_gets_the_picture_later(self):
+        m = self.m
+        good = self.mock.MagicMock()
+        good.grab.return_value = (b"jpeg", 1, 1)
+        m.make_capture = self.mock.MagicMock(side_effect=[LookupError("no display"), LookupError("no display"), good])
+        cap = m.open_capture()
+        with self.assertRaises(LookupError):
+            cap.grab(2, 640, 0.5)
+        self.assertEqual(cap.grab(2, 640, 0.5)[0], b"jpeg")
+
+
+class HealthTest(unittest.TestCase):
+    def setUp(self):
+        import health
+        self.now = 0.0
+        self.h = health.Health(45, clock=lambda: self.now)
+
+    def test_restart_only_after_failing_for_long_without_a_good_picture(self):
+        self.h.failed(LookupError("x"))
+        self.now = 44
+        self.assertFalse(self.h.needs_restart())
+        self.now = 45
+        self.assertTrue(self.h.needs_restart())
+        self.h.ok()
+        self.assertFalse(self.h.needs_restart())
+
+    def test_no_restart_for_a_missing_permission_or_when_nobody_watches(self):
+        self.h.failed(PermissionError("x"))
+        self.now = 100
+        self.assertFalse(self.h.needs_restart())
+        self.h.failed(LookupError("x"))
+        self.assertTrue(self.h.needs_restart())
+        self.h.nobody_watching()
+        self.assertFalse(self.h.needs_restart())
+
 
 if __name__ == "__main__":
     unittest.main()

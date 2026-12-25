@@ -26,6 +26,7 @@ Ini fokusnya, dan yang bikin beda dari DuoBook:
 - **Kunci Mac pas HP putus** (⚙ > Di luar rumah): HP terakhir putus → Mac langsung terkunci (⌃⌘Q). Orang di rumah nggak bisa lihat atau pakai sesi lo.
 - **Mac nggak tidur** selama `Mac Remote.command` jalan (`caffeinate -is`), jadi tetap bisa dijangkau.
 - **Layar Mac dibangunin sendiri**: monitor boleh tidur. Begitu HP nyambung layarnya dinyalain dan dijaga nyala, HP putus → boleh tidur lagi. Monitor yang dimatiin dari tombolnya / dicabut nggak bisa dinyalain dari software: Mac mini butuh HDMI dummy plug.
+- **Benerin diri sendiri**: gambar gagal → dicoba lagi tiap detik. Masih gagal 45 detik padahal ada HP yang nonton → app-nya restart sendiri (maks 1x per 10 menit), HP nyambung lagi sendiri. App crash → `Mac Remote.command` nyalain lagi. Mau manual: ⚙ > **Restart app di Mac**.
 - **Nyambung lagi sendiri** kalau sinyal putus (masuk lift, pindah Wi-Fi ke 4G).
 - **Tailscale**: tanpa buka port router. Koneksi terenkripsi, cuma device lo yang bisa nyambung.
 - **Clipboard di HTTP biasa**: lewat Tailscale halamannya `http://`, jadi iPhone nggak ngizinin baca clipboard otomatis. Makanya tempel dari HP lewat kotak 📋 (tahan → Paste).
@@ -135,6 +136,12 @@ Cek izin dan cara ambil layar:
 cd ~/Projects/src/mac-terminal && .venv/bin/python server.py --doctor
 ```
 
+Layar nggak muncul: di HP ⚙ > **🩺 Cek & salin laporan**, lalu tempel ke AI. Isinya status display + log terakhir (`~/.mac-remote/mac-remote.log`), tanpa token dan tanpa teks yang diketik. Dari Mac:
+
+```bash
+cd ~/Projects/src/mac-terminal && .venv/bin/python server.py --diagnose
+```
+
 | Gejala | Biasanya |
 | --- | --- |
 | Layar cuma wallpaper / hitam | Izin Screen Recording belum ada buat Terminal |
@@ -157,3 +164,14 @@ Pura-pura jadi Mac (butuh `pip install pillow`): ada jendela Notes yang nampilin
 ```bash
 python3 -m unittest discover -s tests
 ```
+
+## Harness (buat ngetes perubahan)
+
+| Perintah | Yang dicek |
+| --- | --- |
+| `python -m unittest discover -s tests` | Logika, macOS-nya dipalsuin. Jalan di OS apa aja |
+| `python tests/phone_check.py` | Browser seukuran HP lawan app beneran: layar tidur, layar nyangkut, tombol restart (butuh `pip install pillow playwright`) |
+| `python tests/mac_check.py` | Panggilan macOS asli. Jalanin di Mac pakai `.venv/bin/python` |
+| `python server.py --demo --fault sleep:8` | Nyoba sendiri: layar hilang 8 detik. `--fault stuck` = hilang sampai app restart |
+
+Yang tiga pertama jalan otomatis di GitHub tiap PR.

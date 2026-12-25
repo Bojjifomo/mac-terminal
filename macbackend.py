@@ -14,6 +14,7 @@ import time
 import Quartz as Q
 
 import display as displib
+from health import log
 
 MAX_DISPLAYS = 16
 _res_lock = threading.Lock()
@@ -56,6 +57,7 @@ _awake_proc: list = [None]
 
 def wake_display() -> None:
     """Turn the display on, like touching the mouse."""
+    log.info("bangunin layar Mac")
     try:
         subprocess.Popen(["/usr/bin/caffeinate", "-u", "-t", "5"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError:
@@ -114,6 +116,7 @@ def _find_display(SCK, display_id: int):
                          "w": float(r.size.width), "h": float(r.size.height)})
         view.sort(key=lambda v: (v["x"], v["y"]) != (0.0, 0.0))     # main display first
         _sck_view[0] = (_display_ids(), view)
+        log.warning("display %s hilang, pakai %s", display_id, [v["id"] for v in view])
         raise LookupError("layar Mac berubah, nyambung ulang…")
     raise LookupError("layar Mac mati atau kecabut. Lagi dicoba dibangunin…")
 
@@ -251,6 +254,9 @@ class MacInput:
 
     def set_resolution(self, display_id: int, **kwargs):
         return set_resolution(display_id, **kwargs)
+
+    def diagnose(self):
+        return diagnose()
 
     def keep_display_awake(self, on: bool):
         keep_display_awake(on)
@@ -449,11 +455,21 @@ class SCKStreamCapture:
         self.queue = libdispatch.dispatch_queue_create(b"mac-remote.frames", None)
         owner = self
 
-        class _Output(NSObject, protocols=[objc.protocolNamed("SCStreamOutput")]):
+        class _Output(NSObject, protocols=[objc.protocolNamed("SCStreamOutput"), objc.protocolNamed("SCStreamDelegate")]):
             def stream_didOutputSampleBuffer_ofType_(self, stream, sbuf, kind):
                 owner._on_sample(sbuf, kind)
 
+            def stream_didStopWithError_(self, stream, error):
+                owner._on_stopped(stream, error)
+
         self.output = _Output.alloc().init()
+
+    def _on_stopped(self, stream, error):
+        """macOS ended the stream (display gone, "stop sharing"): the next grab starts a new one, else the last
+        picture would stay on the phone forever."""
+        if stream == self.stream:
+            log.warning("stream layar dihentiin macOS: %s", error)
+            self.key = None
 
     def _on_sample(self, sbuf, kind):
         if kind != self.SCK.SCStreamOutputTypeScreen:
@@ -487,7 +503,7 @@ class SCKStreamCapture:
         cfg.setQueueDepth_(5)
         cfg.setMinimumFrameInterval_(self.CM.CMTimeMake(1, int(fps)))
         filt = self.SCK.SCContentFilter.alloc().initWithDisplay_excludingWindows_(disp, [])
-        stream = self.SCK.SCStream.alloc().initWithFilter_configuration_delegate_(filt, cfg, None)
+        stream = self.SCK.SCStream.alloc().initWithFilter_configuration_delegate_(filt, cfg, self.output)
         res = stream.addStreamOutput_type_sampleHandlerQueue_error_(self.output, self.SCK.SCStreamOutputTypeScreen, self.queue, None)
         ok = res[0] if isinstance(res, tuple) else res
         if not ok:
@@ -521,8 +537,9 @@ class SCKStreamCapture:
         d = next((x for x in displays() if x["id"] == int(display_id)), None)
         dw, dh = (int(d["w"]), int(d["h"])) if d else (int(width), 0)
         w = max(64, min(int(width), int((d["w"] if d else width) * 2)))
-        if (self.key is None or self.key[0] != int(display_id) or abs(self.key[1] - w) > 8
-                or (dh and self.key[3:] != (dw, dh)) or _asleep(display_id)):
+        key = self.key                                  # _on_stopped can clear it from another thread
+        if (key is None or key[0] != int(display_id) or abs(key[1] - w) > 8
+                or (dh and key[3:] != (dw, dh)) or _asleep(display_id)):
             self._start(int(display_id), w, max(fps, 30))
         with self.lock:
             if self.latest is None:
@@ -574,6 +591,8 @@ def make_capture():
             if hasattr(cap, "idle"):
                 cap.idle()                              # started again when a phone connects
             return cap
+        except LookupError:                             # no display: another way to capture does not help
+            raise
         except Exception as exc:                        # noqa: BLE001 - any failure falls back
             errors.append(f"{cls.__name__}: {exc}")
             if cap is not None and hasattr(cap, "idle"):
@@ -585,6 +604,44 @@ def make_capture():
         return cap
     except Exception as exc:                            # noqa: BLE001
         raise RuntimeError(f"no way to capture the screen: {first} · CoreGraphics: {exc}") from exc
+
+
+class LateCapture:
+    """The Mac had no usable display when the app started: the app runs anyway, and every picture asked for tries
+    again to set the capture up."""
+    cursor_in_image = False
+
+    def __init__(self):
+        self.cap = None
+        self.lock = threading.Lock()
+
+    def _get(self):
+        with self.lock:
+            if self.cap is None:
+                self.cap = make_capture()
+            return self.cap
+
+    def grab(self, display_id, width, quality):
+        cap = self._get()
+        ids = [d["id"] for d in displays()]             # setting up may have found another display
+        return cap.grab(display_id if display_id in ids else ids[0], width, quality)
+
+    def grab_region(self, display_id, x, y, side, out_px, quality):
+        return grab_region(display_id, x, y, side, out_px, quality)
+
+    def reset(self):
+        getattr(self.cap, "reset", lambda: None)()
+
+    def idle(self):
+        getattr(self.cap, "idle", lambda: None)()
+
+
+def open_capture():
+    try:
+        return make_capture()
+    except Exception as exc:                            # noqa: BLE001 - reachable without a picture beats not running
+        log.warning("belum bisa ambil layar pas start: %s", exc)
+        return LateCapture()
 
 
 # ---------------------------------------------------------------- magnifier: a small piece of the screen, sharp
@@ -624,6 +681,31 @@ def grab_region(display_id: int, x: float, y: float, side: float, out_px: int, q
 
 
 # ---------------------------------------------------------------- permissions
+def diagnose() -> dict:
+    """What macOS says about the displays right now. Only looks: wakes nothing, asks for nothing."""
+    out: dict = {"coregraphics": [], "screencapturekit": [], "permission": None}
+    for i in _display_ids():
+        r = Q.CGDisplayBounds(i)
+        out["coregraphics"].append({"id": int(i), "w": int(r.size.width), "h": int(r.size.height), "asleep": _asleep(i)})
+    try:
+        out["permission"] = bool(Q.CGPreflightScreenCaptureAccess())
+    except AttributeError:
+        pass
+    if out["permission"] is False:
+        return out                                      # asking ScreenCaptureKit would open the permission dialog
+    try:
+        import ScreenCaptureKit as SCK
+        content, err = _wait(lambda h: SCK.SCShareableContent.getShareableContentWithCompletionHandler_(h))
+        if content is None:
+            out["error"] = str(err)[:200]
+        else:
+            out["screencapturekit"] = [{"id": int(d.displayID()), "w": int(d.width()), "h": int(d.height())}
+                                       for d in content.displays()]
+    except Exception as exc:                            # noqa: BLE001
+        out["error"] = str(exc)[:200]
+    return out
+
+
 def doctor() -> list[tuple[str, bool, str]]:
     rows = []
     try:
@@ -642,6 +724,8 @@ def doctor() -> list[tuple[str, bool, str]]:
     try:
         cap = make_capture()
         rows.append(("Ambil layar", True, type(cap).__name__))
+    except LookupError as exc:                          # not a permission problem: the app starts and keeps trying
+        rows.append(("Ambil layar", True, f"nanti dicoba lagi: {exc}"))
     except Exception as exc:                            # noqa: BLE001
         rows.append(("Ambil layar", False, str(exc)[:200]))
     return rows

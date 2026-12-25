@@ -2,6 +2,7 @@
 
     python3 server.py              run (port 8787), prints the link to open on the phone
     python3 server.py --doctor     check permissions and the screen capture
+    python3 server.py --diagnose   what macOS says about the displays + the last log lines
     python3 server.py --demo       a pretend Mac (any OS), to try the app
     python3 server.py --new-token  make a new token (old links stop working)
 
@@ -16,6 +17,7 @@ import hashlib
 import hmac
 import json
 import os
+import platform
 import secrets
 import socket
 import subprocess
@@ -31,14 +33,16 @@ sys.path.insert(0, str(HERE))
 
 from control import Controller  # noqa: E402
 import display as displib  # noqa: E402
+import health  # noqa: E402
 import ops_deck  # noqa: E402
 import ws as wslib  # noqa: E402
 
 WEB = HERE / "web"
 CONFIG = Path(os.environ.get("MAC_REMOTE_HOME", Path.home() / ".mac-remote")) / "config.json"
+LOG = CONFIG.parent / "mac-remote.log"
 # where files from the phone go: the Mac's Downloads (the demo keeps them next to its config)
 DOWNLOADS = lambda: Path(os.environ["MAC_REMOTE_DOWNLOADS"]) if os.environ.get("MAC_REMOTE_DOWNLOADS") else Path.home() / "Downloads"
-VERSION = "1.8"
+VERSION = "1.9"
 STATIC = {"/": "index.html", "/index.html": "index.html", "/app.js": "app.js", "/style.css": "style.css",
           "/manifest.webmanifest": "manifest.webmanifest", "/icon.svg": "icon.svg", "/icon-180.png": "icon-180.png",
           "/icon-512.png": "icon-512.png",
@@ -108,6 +112,7 @@ class FrameSource:
         self.rlock = threading.Lock()                   # magnifier pieces: their own lock, never wait for a frame
         self.share_s = share_s
         self.last: dict = {}
+        self.health = health.Health(float(os.environ.get("MAC_REMOTE_HEAL_S", 45)))
 
     def clear(self) -> None:
         with self.lock:
@@ -128,7 +133,12 @@ class FrameSource:
             hit = self.last.get(key)
             if hit and time.monotonic() - hit["t"] < self.share_s:
                 return hit
-            data, w, h = self.capture.grab(d["id"], width, quality)
+            try:
+                data, w, h = self.capture.grab(d["id"], width, quality)
+            except Exception as exc:
+                self.health.failed(exc)
+                raise
+            self.health.ok()
             f = {"t": time.monotonic(), "data": data, "w": w, "h": h, "etag": hashlib.blake2s(data, digest_size=8).hexdigest(),
                  "display": d}
             self.last = {key: f}
@@ -179,7 +189,7 @@ class Session:
         while self.running:
             try:
                 self._send_frame()
-                if failed:
+                if self.running and failed:
                     failed = False
                     self.push_info()                       # the displays may have changed
             except wslib.Closed:
@@ -527,6 +537,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if u.path == "/api/info":
                 return self._json({"ok": True, **self.info_payload(), "cursorInImage": self.cursor_in_image})
+            if u.path == "/api/health":
+                return self._json({"ok": True, **self.health_payload()})
             if u.path == "/api/ops/status":
                 return self._json(ops_deck.get_status())
             if u.path == "/api/ops/logs":
@@ -585,6 +597,32 @@ class Handler(BaseHTTPRequestHandler):
             "zoom": hasattr(cls.frames.capture, "grab_region"),
             "canRes": hasattr(b, "set_resolution"),
         }
+
+    @classmethod
+    def health_payload(cls) -> dict:
+        look = getattr(cls.controller.b, "diagnose", None)
+        try:
+            seen = look() if look else {}
+        except Exception as exc:                            # noqa: BLE001 - half a report is better than none
+            seen = {"error": str(exc)[:200]}
+        cap = cls.frames.capture
+        return {"version": VERSION, "macos": platform.mac_ver()[0], "capture": type(getattr(cap, "cap", None) or cap).__name__,
+                "sessions": cls.sessions[0], **cls.frames.health.report(), "seen": seen, "log": health.tail()}
+
+    uploads = [0]
+
+    @classmethod
+    def restart(cls, why: str) -> None:
+        """Start this program over in place: same process id, window, port and token. Phones reconnect by themselves."""
+        health.log.warning("restart app: %s", why)
+        for name, args in (("restore_resolutions", ()), ("keep_display_awake", (False,))):   # atexit does not run
+            fn = getattr(cls.controller.b, name, None)
+            if fn:
+                try:
+                    fn(*args)
+                except Exception:                           # noqa: BLE001
+                    pass
+        os.execv(sys.executable, [sys.executable, str(HERE / "server.py"), *sys.argv[1:]])
 
     @classmethod
     def keep_awake(cls) -> None:
@@ -648,6 +686,8 @@ class Handler(BaseHTTPRequestHandler):
                     cls.controller.handle({"t": "action", "a": "lock"})
                 except Exception:                               # noqa: BLE001
                     pass
+        if idle:
+            cls.frames.health.nobody_watching()
         stop = getattr(cls.frames.capture, "idle", None)
         if idle and stop:
             stop()                                          # nobody watching: stop the screen stream
@@ -712,7 +752,19 @@ class Handler(BaseHTTPRequestHandler):
         if not self._authed(q):
             return self._json({"ok": False, "error": "token salah"}, 401)
         if u.path == "/api/upload":
-            return self._upload(q)
+            with self.sessions_lock:
+                self.uploads[0] += 1
+            try:
+                return self._upload(q)
+            finally:
+                with self.sessions_lock:
+                    self.uploads[0] -= 1
+        if u.path == "/api/restart":
+            self._json({"ok": True})
+            with self.input_lock:
+                self.controller.release_all()
+            threading.Timer(0.3, self.restart, ("diminta dari HP",)).start()      # after the answer is out
+            return None
         if u.path.startswith("/api/ops/"):
             try:
                 n = int(self.headers.get("Content-Length") or 0)
@@ -778,20 +830,43 @@ def watchdog(controller: Controller, idle_s: float = 8.0):
                 controller.release_all()
 
 
-def build(demo: bool):
+HEAL_PAUSE_S = 600                    # at most one restart by itself per 10 minutes
+
+
+def healer(every_s: float = 2.0):
+    """Someone is watching but no picture came for a while, although every retry woke the display and started over:
+    do what helps by hand, restart the app."""
+    while True:
+        time.sleep(every_s)
+        last = float(os.environ.get("MAC_REMOTE_HEALED_AT", 0))              # survives the restart
+        if (Handler.sessions[0] > 0 and not Handler.uploads[0] and Handler.frames.health.needs_restart()
+                and time.time() - last > HEAL_PAUSE_S):
+            os.environ["MAC_REMOTE_HEALED_AT"] = str(time.time())
+            try:
+                Handler.restart(f"gambar gagal terus ({Handler.frames.health.error})")
+            except OSError as exc:
+                health.log.error("restart gagal: %s", exc)
+
+
+def build(demo: bool, fault: str = ""):
     if demo:
-        from demo import DemoCapture, DemoInput
+        from demo import DemoCapture, DemoInput, FaultyCapture
         inp = DemoInput()
-        return inp, DemoCapture(inp), "Demo Mac"
+        cap = DemoCapture(inp)
+        return inp, FaultyCapture(cap, fault) if fault else cap, "Demo Mac"
     import macbackend
-    return macbackend.MacInput(), macbackend.make_capture(), computer_name()
+    return macbackend.MacInput(), macbackend.open_capture(), computer_name()
 
 
-def serve(port: int, demo: bool, host: str = "0.0.0.0"):
+def serve(port: int, demo: bool, host: str = "0.0.0.0", fault: str = ""):
     cfg = load_config()
+    try:
+        health.open_log(LOG)
+    except OSError as exc:
+        print(f"log nggak bisa dibuka: {exc}")
     if demo and not os.environ.get("MAC_REMOTE_DOWNLOADS"):
         os.environ["MAC_REMOTE_DOWNLOADS"] = str(CONFIG.parent / "Downloads")      # the demo never writes to ~/Downloads
-    inp, cap, name = build(demo)
+    inp, cap, name = build(demo, fault)
     Handler.token = cfg["token"]
     Handler.name = name
     Handler.controller = Controller(inp)
@@ -801,7 +876,9 @@ def serve(port: int, demo: bool, host: str = "0.0.0.0"):
     if restore_fn:
         atexit.register(restore_fn)
     threading.Thread(target=watchdog, args=(Handler.controller,), daemon=True).start()
+    threading.Thread(target=healer, daemon=True).start()
     srv = Server((host, port), Handler)
+    health.log.info("mulai v%s · %s · display %s", VERSION, type(cap).__name__, [d["id"] for d in inp.displays()])
     print(f"Mac Remote · {name} · port {port}")
     addrs = addresses(port)
     print("Buka di iPhone (salah satu, yang nyambung):")
@@ -827,11 +904,24 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Mac Remote server")
     ap.add_argument("--port", type=int, default=int(os.environ.get("MAC_REMOTE_PORT", 8787)))
     ap.add_argument("--demo", action="store_true", help="pretend Mac, no macOS needed")
+    ap.add_argument("--fault", default="", help="with --demo: sleep:SECONDS (no display for a while) or stuck (until a restart)")
+    ap.add_argument("--diagnose", action="store_true", help="what macOS says about the displays, and the last log lines")
     ap.add_argument("--doctor", action="store_true", help="check permissions and capture")
     ap.add_argument("--new-token", action="store_true", help="make a new token (old links stop working)")
     a = ap.parse_args(argv)
     if a.new_token:
         print("token baru:", load_config(new_token=True)["token"])
+        return
+    if a.diagnose:
+        seen = {}
+        if sys.platform == "darwin":
+            import macbackend
+            seen = macbackend.diagnose()
+        print(json.dumps({"version": VERSION, "macos": platform.mac_ver()[0], "seen": seen}, indent=1))
+        try:
+            print("\n".join(LOG.read_text(encoding="utf-8", errors="replace").splitlines()[-40:]))
+        except OSError:
+            print(f"belum ada log di {LOG}")
         return
     if a.doctor:
         try:
@@ -845,7 +935,7 @@ def main(argv=None):
         sys.exit(1 if bad else 0)
     if not a.demo and sys.platform != "darwin":
         sys.exit("ini buat macOS. Mau coba di sini: python3 server.py --demo")
-    serve(a.port, a.demo)
+    serve(a.port, a.demo, fault=a.fault)
 
 
 if __name__ == "__main__":
