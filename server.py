@@ -38,7 +38,7 @@ WEB = HERE / "web"
 CONFIG = Path(os.environ.get("MAC_REMOTE_HOME", Path.home() / ".mac-remote")) / "config.json"
 # where files from the phone go: the Mac's Downloads (the demo keeps them next to its config)
 DOWNLOADS = lambda: Path(os.environ["MAC_REMOTE_DOWNLOADS"]) if os.environ.get("MAC_REMOTE_DOWNLOADS") else Path.home() / "Downloads"
-VERSION = "1.7"
+VERSION = "1.8"
 STATIC = {"/": "index.html", "/index.html": "index.html", "/app.js": "app.js", "/style.css": "style.css",
           "/manifest.webmanifest": "manifest.webmanifest", "/icon.svg": "icon.svg", "/icon-180.png": "icon-180.png",
           "/icon-512.png": "icon-512.png",
@@ -144,6 +144,7 @@ MAX_IN_FLIGHT = 2                     # frames sent but not yet shown on the pho
 class Session:
     """One client, one socket. The Mac pushes a picture as soon as there is a new one and the client has shown the
     previous ones (MAX_IN_FLIGHT); a picture that did not change is not sent again. Input comes back on the socket."""
+    RETRY_S = 1.0                         # pause after a picture that failed
 
     def __init__(self, sock: "wslib.WebSocket", handler_cls):
         self.ws = sock
@@ -172,48 +173,59 @@ class Session:
 
     # ---- frames out
     def sender(self):
-        try:
-            while self.running:
-                with self.cond:
-                    while self.running and (not self.ready or self.in_flight >= MAX_IN_FLIGHT):
-                        self.cond.wait(0.5)
-                    cfg = dict(self.cfg)
-                if not self.running:
-                    break
-                t0 = time.monotonic()
-                w, q = int(cfg["w"]), float(cfg["q"])
-                if self.auto:
-                    w = max(480, int(w * self.scale))
-                    q = max(0.35, min(q, 0.35 + max(0.3, q - 0.35) * self.scale))
-                f = self.H.frames.frame(int(cfg["d"]), w, q)
-                d = f["display"]
-                seq = self.seq                                     # read before the position: it includes these moves
-                cx, cy = self.H.controller.pos()
-                cur = [round((cx - d["x"]) / d["w"], 5), round((cy - d["y"]) / d["h"], 5), seq]
-                if f["etag"] != self.last_etag:
-                    head = json.dumps({"t": "frame", "w": f["w"], "h": f["h"], "sw": d["w"], "sh": d["h"], "c": cur,
-                                       "id": f["etag"], "kb": round(len(f["data"]) / 1024), "lag": round(self.lag_ms),
-                                       "auto": self.auto}).encode()
-                    with self.cond:
-                        self.in_flight += 1
-                        self.sent_at.append(time.monotonic())
-                    self.ws.send_bytes(len(head).to_bytes(4, "big") + head + f["data"])
-                    self.last_etag, self.last_cursor = f["etag"], cur
-                elif cur[:2] != (self.last_cursor or [None, None])[:2]:   # screen still, pointer moved
-                    self.ws.send_text(json.dumps({"t": "cursor", "c": cur}))
-                    self.last_cursor = cur
-                wait = 1.0 / max(1, min(60, float(cfg["fps"]))) - (time.monotonic() - t0)
-                if wait > 0:
-                    time.sleep(wait)
-        except wslib.Closed:
-            pass
-        except Exception as exc:                            # noqa: BLE001 - tell the phone, then stop
+        """A picture that fails (display asleep, monitor reconnected) is told to the phone and tried again: the
+        session stays up and continues by itself once the screen is back."""
+        failed = False
+        while self.running:
             try:
-                self.ws.send_text(json.dumps({"t": "error", "error": str(exc)[:300]}))
+                self._send_frame()
+                if failed:
+                    failed = False
+                    self.push_info()                       # the displays may have changed
             except wslib.Closed:
-                pass
-        finally:
-            self.running = False
+                break
+            except Exception as exc:                        # noqa: BLE001 - tell the phone, then try again
+                failed = True
+                self.last_etag = ""                        # same picture as before the failure: send it anyway
+                try:
+                    self.ws.send_text(json.dumps({"t": "error", "error": str(exc)[:300]}))
+                except wslib.Closed:
+                    break
+                time.sleep(self.RETRY_S)
+        self.running = False
+
+    def _send_frame(self):
+        with self.cond:
+            while self.running and (not self.ready or self.in_flight >= MAX_IN_FLIGHT):
+                self.cond.wait(0.5)
+            cfg = dict(self.cfg)
+        if not self.running:
+            return
+        t0 = time.monotonic()
+        w, q = int(cfg["w"]), float(cfg["q"])
+        if self.auto:
+            w = max(480, int(w * self.scale))
+            q = max(0.35, min(q, 0.35 + max(0.3, q - 0.35) * self.scale))
+        f = self.H.frames.frame(int(cfg["d"]), w, q)
+        d = f["display"]
+        seq = self.seq                                     # read before the position: it includes these moves
+        cx, cy = self.H.controller.pos()
+        cur = [round((cx - d["x"]) / d["w"], 5), round((cy - d["y"]) / d["h"], 5), seq]
+        if f["etag"] != self.last_etag:
+            head = json.dumps({"t": "frame", "w": f["w"], "h": f["h"], "sw": d["w"], "sh": d["h"], "c": cur,
+                               "id": f["etag"], "kb": round(len(f["data"]) / 1024), "lag": round(self.lag_ms),
+                               "auto": self.auto}).encode()
+            with self.cond:
+                self.in_flight += 1
+                self.sent_at.append(time.monotonic())
+            self.ws.send_bytes(len(head).to_bytes(4, "big") + head + f["data"])
+            self.last_etag, self.last_cursor = f["etag"], cur
+        elif cur[:2] != (self.last_cursor or [None, None])[:2]:   # screen still, pointer moved
+            self.ws.send_text(json.dumps({"t": "cursor", "c": cur}))
+            self.last_cursor = cur
+        wait = 1.0 / max(1, min(60, float(cfg["fps"]))) - (time.monotonic() - t0)
+        if wait > 0:
+            time.sleep(wait)
 
     # ---- magnifier out: a sharp piece around the pointer, on its own track so the main picture never waits for it
     def zoom_sender(self):
@@ -575,6 +587,16 @@ class Handler(BaseHTTPRequestHandler):
         }
 
     @classmethod
+    def keep_awake(cls) -> None:
+        """The Mac's display stays on while a phone is connected (call with sessions_lock held)."""
+        fn = getattr(cls.controller.b, "keep_display_awake", None)
+        if fn:
+            try:
+                fn(cls.sessions[0] > 0)
+            except Exception:                               # noqa: BLE001 - never block a connection
+                pass
+
+    @classmethod
     def register_session(cls, sess: Session) -> None:
         with cls.sessions_lock:
             cls.active_sessions.add(sess)
@@ -610,6 +632,7 @@ class Handler(BaseHTTPRequestHandler):
                 cls.active_sessions.discard(sess)
             cls.sessions[0] = max(0, cls.sessions[0] - 1)
             idle = cls.sessions[0] <= 0
+            cls.keep_awake()
         if idle and restore_res:
             restore_fn = getattr(cls.controller.b, "restore_resolutions", None)
             if restore_fn:
@@ -646,6 +669,7 @@ class Handler(BaseHTTPRequestHandler):
             pass
         with Handler.sessions_lock:
             Handler.sessions[0] += 1
+            Handler.keep_awake()
         Session(wslib.WebSocket(self.rfile, self.wfile), Handler).run()
 
     MAX_UPLOAD = 4 << 30

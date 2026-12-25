@@ -6,6 +6,7 @@ and two permissions for the app that runs python (Terminal / iTerm): Screen Reco
 """
 from __future__ import annotations
 
+import os
 import subprocess
 import threading
 import time
@@ -23,19 +24,98 @@ def _display_ids() -> list[int]:
     err, ids, n = Q.CGGetActiveDisplayList(MAX_DISPLAYS, None, None)
     if err:
         return [Q.CGMainDisplayID()]
-    ids = list(ids[:n])
+    ids = list(ids[:n]) or [Q.CGMainDisplayID()]        # every display asleep / unplugged: never an empty list
     main = Q.CGMainDisplayID()
     ids.sort(key=lambda i: i != main)                   # main display first
     return ids
 
 
 def displays() -> list[dict]:
+    ids = _display_ids()
+    seen = _sck_view[0]
+    if seen is not None:
+        if seen[0] == ids:
+            return [dict(d) for d in seen[1]]
+        _sck_view[0] = None                             # CoreGraphics caught up: trust it again
     out = []
-    for i in _display_ids():
+    for i in ids:
         r = Q.CGDisplayBounds(i)
         out.append({"id": int(i), "x": float(r.origin.x), "y": float(r.origin.y),
                     "w": float(r.size.width), "h": float(r.size.height)})
     return out
+
+
+# ---------------------------------------------------------------- display asleep / reconnected
+# `caffeinate -is` keeps the Mac awake, not its display. While the display sleeps ScreenCaptureKit does not list it
+# ("display 2 not found"), and a monitor that comes back can have another id than the one CoreGraphics still reports.
+FIND_TIMEOUT = 6.0                                      # a monitor needs a few seconds to wake up
+_sck_view: list = [None]                                # (CoreGraphics ids, displays per ScreenCaptureKit) when they disagree
+_awake_lock = threading.Lock()
+_awake_proc: list = [None]
+
+
+def wake_display() -> None:
+    """Turn the display on, like touching the mouse."""
+    try:
+        subprocess.Popen(["/usr/bin/caffeinate", "-u", "-t", "5"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
+def keep_display_awake(on: bool) -> None:
+    """On while a phone is connected: wake the display and keep it on. Off: macOS may turn it off again."""
+    with _awake_lock:
+        p = _awake_proc[0]
+        if on:
+            if p is None or p.poll() is not None:
+                wake_display()
+                try:                                    # -w: ends with this process, even after a crash
+                    _awake_proc[0] = subprocess.Popen(["/usr/bin/caffeinate", "-d", "-w", str(os.getpid())],
+                                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except OSError:
+                    _awake_proc[0] = None
+        elif p is not None:
+            _awake_proc[0] = None
+            p.terminate()
+            p.wait()
+
+
+def _asleep(display_id: int) -> bool:
+    return bool(Q.CGDisplayIsAsleep(int(display_id)))
+
+
+def _find_display(SCK, display_id: int):
+    """(shareable content, its SCDisplay) for this id, waking the display and asking again for a few seconds."""
+    deadline = time.monotonic() + FIND_TIMEOUT
+    woken = False
+    while True:
+        content, err = _wait(lambda h: SCK.SCShareableContent.getShareableContentWithCompletionHandler_(h))
+        if err is not None or content is None:
+            raise PermissionError(f"Screen Recording not allowed ({err})")
+        found = list(content.displays())
+        asleep = _asleep(display_id)
+        d = next((x for x in found if int(x.displayID()) == int(display_id)), None)
+        if d is not None and not asleep:
+            return content, d
+        if time.monotonic() >= deadline:
+            break
+        if not woken:
+            wake_display()
+            woken = True
+        time.sleep(0.5)
+    if d is not None:
+        return content, d                               # still says asleep, but it is there: try it
+    if found:
+        # the id is gone for good: use the displays ScreenCaptureKit does see, from the next displays() on
+        view = []
+        for x in found:
+            r = x.frame()
+            view.append({"id": int(x.displayID()), "x": float(r.origin.x), "y": float(r.origin.y),
+                         "w": float(r.size.width), "h": float(r.size.height)})
+        view.sort(key=lambda v: (v["x"], v["y"]) != (0.0, 0.0))     # main display first
+        _sck_view[0] = (_display_ids(), view)
+        raise LookupError("layar Mac berubah, nyambung ulang…")
+    raise LookupError("layar Mac mati atau kecabut. Lagi dicoba dibangunin…")
 
 
 # ---------------------------------------------------------------- display resolution
@@ -171,6 +251,9 @@ class MacInput:
 
     def set_resolution(self, display_id: int, **kwargs):
         return set_resolution(display_id, **kwargs)
+
+    def keep_display_awake(self, on: bool):
+        keep_display_awake(on)
 
     def restore_resolutions(self):
         return restore_resolutions()
@@ -313,16 +396,12 @@ class SCKCapture:
         _sck_content[0] = None
 
     def _display(self, display_id: int):
-        for attempt in range(2):
-            if self._content is None or attempt:
-                content, err = _wait(lambda h: self.SCK.SCShareableContent.getShareableContentWithCompletionHandler_(h))
-                if err is not None or content is None:
-                    raise PermissionError(f"Screen Recording not allowed ({err})")
-                self._content = content
+        if self._content is not None and not _asleep(display_id):
             for d in self._content.displays():
                 if int(d.displayID()) == int(display_id):
                     return d
-        raise LookupError(f"display {display_id} not found")
+        self._content, d = _find_display(self.SCK, display_id)
+        return d
 
     def grab(self, display_id: int, width: int, quality: float) -> tuple[bytes, int, int]:
         d = self._display(display_id)
@@ -397,12 +476,7 @@ class SCKStreamCapture:
 
     def _start(self, display_id: int, width: int, fps: int):
         self._stop()
-        content, err = _wait(lambda h: self.SCK.SCShareableContent.getShareableContentWithCompletionHandler_(h))
-        if err is not None or content is None:
-            raise PermissionError(f"Screen Recording not allowed ({err})")
-        disp = next((d for d in content.displays() if int(d.displayID()) == int(display_id)), None)
-        if disp is None:
-            raise LookupError(f"display {display_id} not found")
+        _, disp = _find_display(self.SCK, display_id)
         dw, dh = int(disp.width()), int(disp.height())
         w = max(64, min(int(width), dw * 2))
         h = max(40, int(round(w * dh / dw)))
@@ -440,6 +514,7 @@ class SCKStreamCapture:
 
     def idle(self):
         """No phone is watching: stop capturing (no CPU / GPU spent)."""
+        _sck_view[0] = None                             # ask CoreGraphics again next time
         self._stop()
 
     def grab(self, display_id: int, width: int, quality: float, fps: int = 60) -> tuple[bytes, int, int]:
@@ -447,13 +522,16 @@ class SCKStreamCapture:
         dw, dh = (int(d["w"]), int(d["h"])) if d else (int(width), 0)
         w = max(64, min(int(width), int((d["w"] if d else width) * 2)))
         if (self.key is None or self.key[0] != int(display_id) or abs(self.key[1] - w) > 8
-                or (dh and self.key[3:] != (dw, dh))):
+                or (dh and self.key[3:] != (dw, dh)) or _asleep(display_id)):
             self._start(int(display_id), w, max(fps, 30))
         with self.lock:
             if self.latest is None:
                 self.new_frame.wait(2.0)                # first frame after (re)starting
-            if self.latest is None:
-                raise RuntimeError("the screen stream sent no frame")
+            dead = self.latest is None
+        if dead:
+            self._stop()                                # a dead stream never recovers: the next grab starts a new one
+            raise RuntimeError("the screen stream sent no frame")
+        with self.lock:
             ver, img = self.version, self.latest
             qkey = (ver, round(float(quality), 2))
             if self.encoded[0] == qkey:
@@ -514,16 +592,12 @@ _sck_content = [None]
 
 
 def _sck_display(SCK, display_id: int):
-    for attempt in range(2):
-        if _sck_content[0] is None or attempt:
-            content, err = _wait(lambda h: SCK.SCShareableContent.getShareableContentWithCompletionHandler_(h))
-            if err is not None or content is None:
-                raise PermissionError(f"Screen Recording not allowed ({err})")
-            _sck_content[0] = content
+    if _sck_content[0] is not None:
         for d in _sck_content[0].displays():
             if int(d.displayID()) == int(display_id):
                 return d
-    raise LookupError(f"display {display_id} not found")
+    _sck_content[0], d = _find_display(SCK, display_id)
+    return d
 
 
 def grab_region(display_id: int, x: float, y: float, side: float, out_px: int, quality: float) -> bytes:
