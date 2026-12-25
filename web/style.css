@@ -221,3 +221,4 @@ body.full #screen { max-height: none; }
 /* diagnosis */
 .row-btns { display: flex; gap: 8px; flex-wrap: wrap; }
 #diagOut { max-height: 40vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; user-select: text; -webkit-user-select: text; }
+.row-btns button { flex: 1 1 auto; background: #2a2a30; border: 1px solid #3a3a42; border-radius: 8px; padding: 9px 12px; color: #fff; }
