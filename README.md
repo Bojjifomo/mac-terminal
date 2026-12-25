@@ -25,6 +25,7 @@ Ini fokusnya, dan yang bikin beda dari DuoBook:
 - **Info koneksi** selalu kelihatan di bawah layar: fps + ping (ms). Detail (ukuran gambar, KB, delay) di ⚙ > Di luar rumah.
 - **Kunci Mac pas HP putus** (⚙ > Di luar rumah): HP terakhir putus → Mac langsung terkunci (⌃⌘Q). Orang di rumah nggak bisa lihat atau pakai sesi lo.
 - **Mac nggak tidur** selama `Mac Remote.command` jalan (`caffeinate -is`), jadi tetap bisa dijangkau.
+- **Layar Mac dibangunin sendiri**: monitor boleh tidur. Begitu HP nyambung layarnya dinyalain dan dijaga nyala, HP putus → boleh tidur lagi. Monitor yang dimatiin dari tombolnya / dicabut nggak bisa dinyalain dari software: Mac mini butuh HDMI dummy plug.
 - **Nyambung lagi sendiri** kalau sinyal putus (masuk lift, pindah Wi-Fi ke 4G).
 - **Tailscale**: tanpa buka port router. Koneksi terenkripsi, cuma device lo yang bisa nyambung.
 - **Clipboard di HTTP biasa**: lewat Tailscale halamannya `http://`, jadi iPhone nggak ngizinin baca clipboard otomatis. Makanya tempel dari HP lewat kotak 📋 (tahan → Paste).

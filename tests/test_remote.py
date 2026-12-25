@@ -208,8 +208,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 400)
 
 
-class WebSocketTest(unittest.TestCase):
-    """The live connection: pictures pushed by the Mac, input on the same socket."""
+class LiveServer(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
@@ -259,6 +258,10 @@ class WebSocketTest(unittest.TestCase):
             m = self.rx(f)
         n = int.from_bytes(m[:4], "big")
         return json.loads(m[4:4 + n]), m[4 + n:]
+
+
+class WebSocketTest(LiveServer):
+    """The live connection: pictures pushed by the Mac, input on the same socket."""
 
     def test_handshake_and_wrong_token(self):
         import ws as W
@@ -538,6 +541,121 @@ class ResolutionFlowTest(unittest.TestCase):
         sess.on_message(json.dumps({"t": "cfg", "w": 1280, "fps": 24, "autoRes": "1080p"}))
         self.assertEqual((inp.w, inp.h), (1512.0, 982.0))
         self.assertIsNone(inp.original_resolution(1))
+
+
+class RecoveryTest(LiveServer):
+    """The screen is gone for a moment (display asleep): the same connection continues by itself."""
+
+    def test_same_socket_gets_pictures_again_after_a_failure(self):
+        cap = server.Handler.frames.capture
+        real, fails = cap.grab, [2]
+
+        def grab(*a):
+            if fails[0]:
+                fails[0] -= 1
+                raise LookupError("display 2 not found")
+            return real(*a)
+
+        cap.grab = grab
+        self.addCleanup(setattr, cap, "grab", real)
+        old = server.Session.RETRY_S
+        server.Session.RETRY_S = 0.05
+        self.addCleanup(setattr, server.Session, "RETRY_S", old)
+        s, f, *_ = self.connect()
+        self.rx(f)
+        self.tx(s, {"t": "cfg", "w": 320, "q": 0.5, "fps": 60})
+        kinds = []
+        while True:
+            m = self.rx(f)
+            if not isinstance(m, str):
+                break
+            kinds.append(json.loads(m)["t"])
+        self.assertEqual(kinds.count("error"), 2)
+
+    def test_display_is_kept_awake_only_while_a_phone_is_connected(self):
+        calls = []
+        b = server.Handler.controller.b
+        b.keep_display_awake = calls.append
+        self.addCleanup(delattr, b, "keep_display_awake")
+        before = server.Handler.sessions[0]
+        self.addCleanup(server.Handler.sessions.__setitem__, 0, before)
+        server.Handler.sessions[0] = 1
+        with server.Handler.sessions_lock:
+            server.Handler.keep_awake()
+        server.Handler.session_ended()
+        self.assertEqual(calls, [True, False])
+
+
+class MacDisplayTest(unittest.TestCase):
+    """macbackend's search for a display, with Quartz and ScreenCaptureKit faked (runs on any OS)."""
+
+    def setUp(self):
+        from unittest import mock
+        sys.modules.pop("macbackend", None)
+        with mock.patch.dict(sys.modules, {"Quartz": mock.MagicMock()}):
+            import macbackend
+        sys.modules.pop("macbackend", None)
+        self.m, self.mock = macbackend, mock
+        self.m.Q.CGGetActiveDisplayList.return_value = (0, (2,), 1)
+        self.m.Q.CGMainDisplayID.return_value = 2
+        self.asleep = False
+        self.m.Q.CGDisplayIsAsleep.side_effect = lambda i: self.asleep
+        self.m.time = mock.MagicMock()
+        self.now = 0.0
+        self.m.time.monotonic.side_effect = lambda: self.now
+        self.m.time.sleep.side_effect = self.tick
+        self.m.wake_display = mock.MagicMock()
+        self.ids = []
+        self.SCK = mock.MagicMock()
+        self.SCK.SCShareableContent.getShareableContentWithCompletionHandler_.side_effect = \
+            lambda h: h(self.content(), None)
+
+    def tick(self, s):
+        self.now += s
+
+    def content(self):
+        out = []
+        for i in self.ids:
+            d = self.mock.MagicMock()
+            d.displayID.return_value = i
+            r = d.frame.return_value
+            r.origin.x, r.origin.y, r.size.width, r.size.height = 0, 0, 1920, 1080
+            out.append(d)
+        c = self.mock.MagicMock()
+        c.displays.return_value = out
+        return c
+
+    def test_sleeping_display_is_woken_and_found(self):
+        self.asleep = True
+
+        def tick(s):
+            self.now += s
+            if self.now >= 2:                             # the monitor needs two seconds
+                self.ids, self.asleep = [2], False
+        self.m.time.sleep.side_effect = tick
+        _, d = self.m._find_display(self.SCK, 2)
+        self.assertEqual(d.displayID(), 2)
+        self.m.wake_display.assert_called_once()
+
+    def test_awake_display_is_found_at_once(self):
+        self.ids = [2]
+        self.m._find_display(self.SCK, 2)
+        self.m.wake_display.assert_not_called()
+        self.assertEqual(self.now, 0)
+
+    def test_monitor_back_with_a_new_id_is_used(self):
+        self.ids = [5]
+        with self.assertRaises(LookupError):
+            self.m._find_display(self.SCK, 2)
+        self.assertEqual([d["id"] for d in self.m.displays()], [5])
+        self.m.Q.CGGetActiveDisplayList.return_value = (0, (7,), 1)      # CoreGraphics caught up
+        self.assertEqual([d["id"] for d in self.m.displays()], [7])
+
+    def test_no_display_at_all_gives_a_clear_error(self):
+        self.m.Q.CGGetActiveDisplayList.return_value = (0, (), 0)
+        self.assertEqual(self.m._display_ids(), [2])
+        with self.assertRaisesRegex(LookupError, "layar Mac mati"):
+            self.m._find_display(self.SCK, 2)
 
 
 if __name__ == "__main__":
