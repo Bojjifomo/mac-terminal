@@ -425,6 +425,28 @@ class SCKCapture:
         return _jpeg(img, quality), w, h
 
 
+_output_cls: list = [None]
+
+
+def _output_class():
+    """The Objective-C class macOS sends the stream's frames to. Made once: a second class with the same name is
+    refused, and the capture is set up again when the first try found no display."""
+    if _output_cls[0] is None:
+        import objc
+        from Foundation import NSObject
+
+        class MacRemoteStreamOutput(NSObject, protocols=[objc.protocolNamed("SCStreamOutput"),
+                                                         objc.protocolNamed("SCStreamDelegate")]):
+            def stream_didOutputSampleBuffer_ofType_(self, stream, sbuf, kind):
+                self.owner._on_sample(sbuf, kind)
+
+            def stream_didStopWithError_(self, stream, error):
+                self.owner._on_stopped(stream, error)
+
+        _output_cls[0] = MacRemoteStreamOutput
+    return _output_cls[0]
+
+
 class SCKStreamCapture:
     """ScreenCaptureKit stream (macOS 13+): macOS hands over a frame only when the screen changed, already scaled on
     the GPU; the newest one is JPEG-encoded (Core Image, GPU) only when the phone is ready for it. This is how Sill
@@ -438,8 +460,6 @@ class SCKStreamCapture:
         import CoreMedia
         import libdispatch
         import ScreenCaptureKit as SCK
-        from Foundation import NSObject
-        import objc
 
         self.SCK, self.CM = SCK, CoreMedia
         self.lock = threading.Lock()
@@ -453,16 +473,8 @@ class SCKStreamCapture:
         self.ci = Q.CIContext.contextWithOptions_(None)
         self.cs = Q.CGColorSpaceCreateDeviceRGB()
         self.queue = libdispatch.dispatch_queue_create(b"mac-remote.frames", None)
-        owner = self
-
-        class _Output(NSObject, protocols=[objc.protocolNamed("SCStreamOutput"), objc.protocolNamed("SCStreamDelegate")]):
-            def stream_didOutputSampleBuffer_ofType_(self, stream, sbuf, kind):
-                owner._on_sample(sbuf, kind)
-
-            def stream_didStopWithError_(self, stream, error):
-                owner._on_stopped(stream, error)
-
-        self.output = _Output.alloc().init()
+        self.output = _output_class().alloc().init()
+        self.output.owner = self
 
     def _on_stopped(self, stream, error):
         """macOS ended the stream (display gone, "stop sharing"): the next grab starts a new one, else the last
