@@ -62,6 +62,7 @@ function switchDevice(i, quiet) {
   if (!S.devices[i]) return;
   releaseHeld();
   S.cur = i;
+  live.wsOk = false; live.fails = 0; live.mode = "ws";
   store.set("cur", i);
   S.display = 0;
   S.info = null;
@@ -223,7 +224,7 @@ function connect() {
   try { ws = new WebSocket(wsUrl()); } catch { live.mode = "poll"; return connect(); }
   ws.binaryType = "arraybuffer";
   live.ws = ws;
-  ws.onopen = () => { opened = true; live.fails = 0; sendCfg(); flushInput(); };
+  ws.onopen = () => { opened = true; live.wsOk = true; live.fails = 0; sendCfg(); flushInput(); };
   ws.onmessage = e => {
     if (gen !== live.gen) return;
     if (typeof e.data === "string") onText(JSON.parse(e.data));
@@ -232,7 +233,7 @@ function connect() {
   ws.onclose = () => {
     if (gen !== live.gen) return;
     live.ws = null;
-    if (!opened && ++live.fails >= 2) {
+    if (!opened && !live.wsOk && ++live.fails >= 2) {   // it worked before: the Mac is only away for a moment
       live.mode = "poll";
       toast("WebSocket nggak bisa di jaringan ini: pakai mode lama (lebih lambat)", 4000);
       return connect();
@@ -260,7 +261,7 @@ function onText(m) {
   else if (m.t === "cursor") setCursor(m.c);
   else if (m.t === "error") {
     if (live.drawn > 0) toast(`✗ ${m.error}`, 3200);
-    else setStatus(`${dev().name}: ${m.error}`);
+    else setStatus(`${dev().name}: ${m.error}\nDicoba lagi otomatis. Masih gini? ⚙ → Restart app di Mac`);
   }
 }
 async function drawJpeg(blob) {
@@ -1202,6 +1203,28 @@ function bind() {
   setting("#setInvert", "invert", Boolean);
   setting("#setSound", "sound", Boolean);
   setting("#setLockLeave", "lockLeave", Boolean, sendCfg);
+  $("#diagBtn").onclick = async () => {
+    const out = $("#diagOut");
+    out.hidden = false;
+    out.textContent = "Ngecek…";
+    try {
+      const j = await (await fetch(api("/api/health"), { cache: "no-store" })).json();
+      if (!j.ok) throw new Error(j.error);
+      const { log, ...rest } = j;
+      out.textContent = JSON.stringify(rest, null, 1) + "\n\n" + (log || []).join("\n");
+      toast(await copyToPhone(out.textContent) ? "📋 Laporan tersalin" : "Tahan teksnya buat nyalin");
+    } catch (e) { out.textContent = "✗ " + e.message; }
+  };
+  $("#restartBtn").onclick = async () => {
+    if (!confirm("Restart Mac Remote di " + dev().name + "? Mac-nya sendiri nggak ikut restart.")) return;
+    try {
+      const j = await (await fetch(api("/api/restart"), { method: "POST" })).json();
+      if (!j.ok) throw new Error(j.error);
+      $("#sheet").hidden = true;
+      live.drawn = 0;
+      toast("⟳ Lagi restart, nyambung lagi sendiri…", 3000);
+    } catch (e) { toast("✗ " + e.message, 3200); }
+  };
   $("#viewReset").onclick = () => { Object.assign(view, { s: 1, x: 0, y: 0 }); applyView(); };
   $("#fileIn").addEventListener("change", e => { if (e.target.files.length) uploadFiles(e.target.files); e.target.value = ""; });
   $("#clipCopy").onclick = async () => {

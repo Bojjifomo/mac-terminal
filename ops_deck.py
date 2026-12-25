@@ -109,6 +109,7 @@ DEFAULT_SERVICES: list[dict[str, Any]] = [
         "port": int(os.environ.get("MAC_REMOTE_PORT", "8787")),
         "repo_names": ["mac-terminal"],
         "launchd_hints": ["mac-terminal", "mac-remote"],
+        "log_path": str(Path(os.environ.get("MAC_REMOTE_HOME", Path.home() / ".mac-remote")) / "mac-remote.log"),
         "log_rel_paths": [],
         "db_rel_paths": [],
     },

@@ -116,6 +116,7 @@ function switchDevice(i, quiet) {
   S.display = 0;
   S.info = null;
   live.wasConnected = false;
+  live.wsOk = false;
   live.connectedAt = 0;
   live.frontApp = null;
   $("#devName").textContent = dev().name;
@@ -288,6 +289,7 @@ function connect() {
   ws.onopen = () => {
     if (gen !== live.gen) return;
     opened = true;
+    live.wsOk = true;
     live.fails = 0;
     const reconnected = live.wasConnected;
     live.wasConnected = true;
@@ -307,7 +309,7 @@ function connect() {
   ws.onclose = () => {
     if (gen !== live.gen) return;
     live.ws = null;
-    if (!opened && ++live.fails >= 2) {
+    if (!opened && !live.wsOk && ++live.fails >= 2) {   // it worked before: the Mac is only away for a moment
       live.mode = "poll";
       toast("WebSocket diblokir jaringan: beralih ke mode HTTP fallback", 4000);
       return connect();

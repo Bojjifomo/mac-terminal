@@ -186,3 +186,33 @@ class DemoCapture:
         buf = io.BytesIO()
         crop.save(buf, "JPEG", quality=int(max(10, min(95, quality * 100))))
         return buf.getvalue()
+
+
+class FaultyCapture:
+    """The demo with a screen that goes missing, to try the recovery: "sleep:8" = no display for the first 8 seconds
+    someone watches, "stuck" = never comes back until the app restarts itself."""
+
+    def __init__(self, cap: DemoCapture, fault: str):
+        import os
+        kind, _, arg = fault.partition(":")
+        if kind not in ("sleep", "stuck"):
+            raise ValueError(f"unknown fault {fault!r}")
+        self.cap = cap
+        self.cursor_in_image = cap.cursor_in_image
+        self.for_s = float(arg or 8) if kind == "sleep" else float("inf")
+        if kind == "stuck" and os.environ.get("MAC_REMOTE_HEALED_AT"):
+            self.for_s = 0.0
+        self.first = None
+
+    def _check(self):
+        self.first = self.first or time.monotonic()
+        if time.monotonic() - self.first < self.for_s:
+            raise LookupError("display 2 not found")
+
+    def grab(self, *a):
+        self._check()
+        return self.cap.grab(*a)
+
+    def grab_region(self, *a):
+        self._check()
+        return self.cap.grab_region(*a)
