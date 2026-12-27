@@ -73,7 +73,35 @@ def stream():
     return f"{w}x{h}, {len(data)} bytes, also after a stop"
 
 
+# Another process adds a (virtual) display: does this process, without a run loop, get to see it?
+VIRTUAL = """
+import objc, time, Quartz as Q
+D, S, M, V = (objc.lookUpClass("CGVirtualDisplay" + n) for n in ("Descriptor", "Settings", "Mode", ""))
+d = D.alloc().init()
+d.setName_("mac-remote test"); d.setMaxPixelsWide_(1920); d.setMaxPixelsHigh_(1080)
+d.setSizeInMillimeters_(Q.CGSizeMake(600, 340)); d.setVendorID_(0x1234); d.setProductID_(0x5678); d.setSerialNum_(1)
+v = V.alloc().initWithDescriptor_(d)
+s = S.alloc().init(); s.setHiDPI_(0)
+s.setModes_([M.alloc().initWithWidth_height_refreshRate_(1920, 1080, 60.0)])
+print(v.displayID(), v.applySettings_(s), flush=True)
+time.sleep(12)
+"""
+LIST = "import sys; sys.path.insert(0, sys.argv[1]); import macbackend as m; print(m._display_ids())"
+
+
+def display_list_age():
+    """Information only: private macOS classes, may not work everywhere."""
+    before = m._display_ids()
+    p = subprocess.Popen([sys.executable, "-c", VIRTUAL], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    time.sleep(6)
+    here = m._display_ids()
+    fresh = subprocess.run([sys.executable, "-c", LIST, str(Path(m.__file__).parent)], capture_output=True, text=True)
+    said = p.communicate()[0].strip()[-300:]
+    return f"before {before}, after here {here}, after new process {fresh.stdout.strip()}, virtual display: {said}"
+
+
 check("displays", m.displays)
+check("display list in an old and a new process", display_list_age)
 check("asleep", lambda: m._asleep(m._display_ids()[0]))
 check("keep awake", awake)
 check("caffeinate exit code", exit_code)
