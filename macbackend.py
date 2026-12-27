@@ -83,7 +83,16 @@ def keep_display_awake(on: bool) -> None:
 
 
 def _asleep(display_id: int) -> bool:
-    return bool(Q.CGDisplayIsAsleep(int(display_id)))
+    """Only for displays CoreGraphics lists. It calls an id it does not know asleep, and every picture of a monitor
+    that came back with a new id would then wait FIND_TIMEOUT and start the stream over."""
+    return int(display_id) in _display_ids() and bool(Q.CGDisplayIsAsleep(int(display_id)))
+
+
+def displays_stale() -> bool:
+    """CoreGraphics in this process still reports a display that is gone. Pictures work (ScreenCaptureKit knows the
+    new one), changing the resolution does not: only a new process gets the right list."""
+    seen = _sck_view[0]
+    return seen is not None and seen[0] == _display_ids()
 
 
 def _find_display(SCK, display_id: int):
@@ -257,6 +266,9 @@ class MacInput:
 
     def diagnose(self):
         return diagnose()
+
+    def displays_stale(self):
+        return displays_stale()
 
     def keep_display_awake(self, on: bool):
         keep_display_awake(on)

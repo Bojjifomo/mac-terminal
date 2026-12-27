@@ -3,6 +3,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -651,6 +652,19 @@ class MacDisplayTest(unittest.TestCase):
         self.m.Q.CGGetActiveDisplayList.return_value = (0, (7,), 1)      # CoreGraphics caught up
         self.assertEqual([d["id"] for d in self.m.displays()], [7])
 
+    def test_monitor_with_a_new_id_does_not_count_as_asleep(self):
+        self.asleep = True                                # what CoreGraphics says about an id it does not know
+        self.ids = [5]
+        self.assertFalse(self.m.displays_stale())
+        with self.assertRaises(LookupError):
+            self.m._find_display(self.SCK, 2)
+        self.assertTrue(self.m.displays_stale())
+        before = self.now
+        _, d = self.m._find_display(self.SCK, 5)
+        self.assertEqual((d.displayID(), self.now), (5, before))         # at once, no wait per picture
+        self.m.Q.CGGetActiveDisplayList.return_value = (0, (5,), 1)
+        self.assertFalse(self.m.displays_stale())
+
     def test_no_display_at_all_gives_a_clear_error(self):
         self.m.Q.CGGetActiveDisplayList.return_value = (0, (), 0)
         self.assertEqual(self.m._display_ids(), [2])
@@ -666,6 +680,31 @@ class MacDisplayTest(unittest.TestCase):
         with self.assertRaises(LookupError):
             cap.grab(2, 640, 0.5)
         self.assertEqual(cap.grab(2, 640, 0.5)[0], b"jpeg")
+
+
+class HealReasonTest(unittest.TestCase):
+    def test_restart_for_a_stale_display_list_once_and_only_when_watched(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        import health
+        import server
+        H = server.Handler
+        stale = [True]
+        backend = SimpleNamespace(displays_stale=lambda: stale[0])
+        with mock.patch.multiple(H, sessions=[1], uploads=[0], controller=SimpleNamespace(b=backend),
+                                 frames=SimpleNamespace(health=health.Health())), \
+                mock.patch.dict(os.environ, {"MAC_REMOTE_HEALED_AT": "0"}):
+            self.assertIn("basi", server.heal_reason())
+            H.uploads[0] = 1
+            self.assertEqual(server.heal_reason(), "")
+            H.uploads[0], H.sessions[0] = 0, 0
+            self.assertEqual(server.heal_reason(), "")
+            H.sessions[0] = 1
+            os.environ["MAC_REMOTE_HEALED_AT"] = str(time.time())        # just did: no restart loop
+            self.assertEqual(server.heal_reason(), "")
+            os.environ["MAC_REMOTE_HEALED_AT"] = "0"
+            stale[0] = False
+            self.assertEqual(server.heal_reason(), "")
 
 
 class HealthTest(unittest.TestCase):

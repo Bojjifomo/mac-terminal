@@ -42,7 +42,7 @@ CONFIG = Path(os.environ.get("MAC_REMOTE_HOME", Path.home() / ".mac-remote")) / 
 LOG = CONFIG.parent / "mac-remote.log"
 # where files from the phone go: the Mac's Downloads (the demo keeps them next to its config)
 DOWNLOADS = lambda: Path(os.environ["MAC_REMOTE_DOWNLOADS"]) if os.environ.get("MAC_REMOTE_DOWNLOADS") else Path.home() / "Downloads"
-VERSION = "1.9"
+VERSION = "1.9.1"
 STATIC = {"/": "index.html", "/index.html": "index.html", "/app.js": "app.js", "/style.css": "style.css",
           "/manifest.webmanifest": "manifest.webmanifest", "/icon.svg": "icon.svg", "/icon-180.png": "icon-180.png",
           "/icon-512.png": "icon-512.png",
@@ -833,17 +833,28 @@ def watchdog(controller: Controller, idle_s: float = 8.0):
 HEAL_PAUSE_S = 600                    # at most one restart by itself per 10 minutes
 
 
+def heal_reason() -> str:
+    """Why the app should restart now, "" if it should not. Someone is watching and either no picture came for a
+    while, although every retry woke the display and started over, or macOS keeps telling this process about a
+    display that is gone (the monitor came back with another id)."""
+    last = float(os.environ.get("MAC_REMOTE_HEALED_AT", 0))                  # survives the restart
+    if Handler.sessions[0] <= 0 or Handler.uploads[0] or time.time() - last <= HEAL_PAUSE_S:
+        return ""
+    if Handler.frames.health.needs_restart():
+        return f"gambar gagal terus ({Handler.frames.health.error})"
+    stale = getattr(Handler.controller.b, "displays_stale", None)
+    return "daftar layar dari macOS basi (monitor ganti id)" if stale and stale() else ""
+
+
 def healer(every_s: float = 2.0):
-    """Someone is watching but no picture came for a while, although every retry woke the display and started over:
-    do what helps by hand, restart the app."""
+    """Do what helps by hand, restart the app, when `heal_reason` has one."""
     while True:
         time.sleep(every_s)
-        last = float(os.environ.get("MAC_REMOTE_HEALED_AT", 0))              # survives the restart
-        if (Handler.sessions[0] > 0 and not Handler.uploads[0] and Handler.frames.health.needs_restart()
-                and time.time() - last > HEAL_PAUSE_S):
+        why = heal_reason()
+        if why:
             os.environ["MAC_REMOTE_HEALED_AT"] = str(time.time())
             try:
-                Handler.restart(f"gambar gagal terus ({Handler.frames.health.error})")
+                Handler.restart(why)
             except OSError as exc:
                 health.log.error("restart gagal: %s", exc)
 
